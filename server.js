@@ -1,0 +1,291 @@
+'use strict';
+/* Farmer First DMS server. Node.js 22+, SQLite (built in), no npm packages needed. */
+const http = require('node:http'), fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+
+const PORT = +process.env.PORT || 3000, HOST = process.env.HOST || '0.0.0.0';
+const DATA = process.env.DATA_DIR || path.join(__dirname, 'data');
+const SECURE = process.env.COOKIE_SECURE === '1';
+const TZMIN = process.env.TZ_OFFSET_MIN != null ? +process.env.TZ_OFFSET_MIN : 330; // India
+const SESS_MS = 12 * 3600e3, LOCKN = 5, LOCKMS = 15 * 60e3, MAXBODY = 8 * 1024 * 1024;
+fs.mkdirSync(path.join(DATA, 'backups'), { recursive: true });
+const db = new DatabaseSync(path.join(DATA, 'ffdms.db'));
+db.exec(`PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;
+CREATE TABLE IF NOT EXISTS rec(n INTEGER PRIMARY KEY AUTOINCREMENT,c TEXT NOT NULL,k TEXT NOT NULL,v TEXT,rev INTEGER NOT NULL,ts TEXT NOT NULL,uid TEXT,UNIQUE(c,k));
+CREATE INDEX IF NOT EXISTS rec_rev ON rec(rev);
+CREATE TABLE IF NOT EXISTS cred(id TEXT PRIMARY KEY,salt TEXT NOT NULL,hash TEXT NOT NULL,must INTEGER NOT NULL DEFAULT 1,fails INTEGER NOT NULL DEFAULT 0,locked INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sess(tok TEXT PRIMARY KEY,uid TEXT NOT NULL,exp INTEGER NOT NULL,must INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY,data TEXT NOT NULL,uid TEXT,ts TEXT);
+CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
+
+/* ---------- collections ---------- */
+const RECS = new Set(['emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr']);
+const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
+const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct']);
+const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
+
+/* ---------- small helpers ---------- */
+const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+const tnow = () => new Date(Date.now() + TZMIN * 60e3).toISOString().slice(0, 16);
+const rid = n => crypto.randomBytes(n).toString('hex');
+let REV = (db.prepare('SELECT COALESCE(MAX(rev),0) m FROM rec').get().m) | 0;
+const q = {
+  get: db.prepare('SELECT n,c,k,v,rev FROM rec WHERE c=? AND k=?'),
+  byc: db.prepare('SELECT n,k,v,rev FROM rec WHERE c=? AND v IS NOT NULL ORDER BY n'),
+  all: db.prepare('SELECT n,c,k,v,rev FROM rec WHERE v IS NOT NULL ORDER BY n'),
+  since: db.prepare('SELECT n,c,k,v,rev FROM rec WHERE rev>? ORDER BY rev,n'),
+  up: db.prepare('INSERT INTO rec(c,k,v,rev,ts,uid) VALUES(?,?,?,?,?,?) ON CONFLICT(c,k) DO UPDATE SET v=excluded.v,rev=excluded.rev,ts=excluded.ts,uid=excluded.uid'),
+  metaG: db.prepare('SELECT v FROM meta WHERE k=?'), metaS: db.prepare('INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v'),
+};
+const meta = (k, d) => { const r = q.metaG.get(k); return r ? r.v : d; };
+const tx = f => { db.exec('BEGIN IMMEDIATE'); try { const r = f(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
+function putRec(c, k, v, uid) { const rev = ++REV; q.up.run(c, k, v == null ? null : JSON.stringify(v), rev, tnow(), uid || null); return rev; }
+function audit(u, a, r, d) { putRec('audit', rid(4), { i: rid(4), t: tnow(), u: u || '-', a, r: r || '', d: d || '' }, u); }
+
+/* ---------- passwords ---------- */
+const scrypt = (pw, salt) => new Promise((res, rej) => crypto.scrypt(pw, salt, 64, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (e, k) => e ? rej(e) : res(k.toString('hex'))));
+const pwBad = (pw, id) => typeof pw !== 'string' || pw.length < 8 ? 'Use at least 8 characters' : pw.length > 100 ? 'Password is too long' : !/[A-Za-z]/.test(pw) || !/\d/.test(pw) ? 'Use both letters and numbers' : pw.toLowerCase() === String(id).toLowerCase() ? 'Choose a different password' : '';
+async function setPw(id, pw, must) { const salt = rid(16), hash = await scrypt(pw, salt); db.prepare('INSERT INTO cred(id,salt,hash,must,fails,locked) VALUES(?,?,?,?,0,0) ON CONFLICT(id) DO UPDATE SET salt=excluded.salt,hash=excluded.hash,must=excluded.must,fails=0,locked=0').run(id, salt, hash, must ? 1 : 0); }
+const tempPw = () => 'Ff' + rid(3) + '@' + (10 + crypto.randomInt(90));
+
+/* ---------- people and roles ---------- */
+const empRec = id => { const r = q.get.get('emp', id); return r && r.v ? JSON.parse(r.v) : null; };
+const okSt = e => e && ['Active', 'Probation', 'On Leave'].includes(e.st);
+const has = (u, ...r) => r.some(x => u.roles.includes(x));
+const OWNER = u => has(u, 'Owner'), HRP = u => has(u, 'Owner', 'HR Manager'), GMP = u => has(u, 'Owner', 'General Manager');
+const MGP = u => has(u, 'Owner', 'General Manager', 'Sales Manager'), PMP = u => MGP(u) || HRP(u) || has(u, 'Admin');
+const PAYP = u => has(u, 'Accounts Manager', 'Accounts Executive', 'Owner'), SALES = u => MGP(u) || has(u, 'Salesperson', 'Telecaller');
+const SMonly = u => has(u, 'Sales Manager') && !has(u, 'Owner', 'General Manager', 'HR Manager');
+function allEmps() { return q.byc.all('emp').map(r => JSON.parse(r.v)); }
+function teamIds(mid, emps) {
+  const brm = {}; q.byc.all('brm').forEach(r => brm[r.k] = JSON.parse(r.v));
+  const br = (() => { const r = q.get.get('br', '*'); return r && r.v ? JSON.parse(r.v) : []; })();
+  const firstSM = (emps.find(x => x.roles.includes('Sales Manager') && okSt(x)) || {}).id || '';
+  const isTC = x => x.roles.includes('Telecaller') && !x.roles.includes('Salesperson');
+  const mgrOf = x => x.mgr || brm[isTC(x) ? br[0] : x.br] || firstSM;
+  return new Set(emps.filter(x => x.id !== mid && (x.roles.includes('Salesperson') || x.roles.includes('Telecaller')) && mgrOf(x) === mid).map(x => x.id));
+}
+
+/* ---------- read rules: what each person may receive ---------- */
+const SALARY = ['basic', 'hra', 'al', 'esic', 'pf', 'uan'];
+function makeViewer(u) {
+  let team = null;
+  const T = () => team || (team = teamIds(u.id, allEmps()));
+  const wide = c => OWNER(u) || HRP(u) || (c === 'att' ? false : false);
+  const scope = emp => OWNER(u) || GMP(u) || HRP(u) || emp === u.id || (SMonly(u) && T().has(emp));
+  const payScope = emp => OWNER(u) || HRP(u) || PAYP(u) || emp === u.id || (GMP(u) && false) || (SMonly(u) && false);
+  return function view(c, k, v) {
+    if (v == null) return v;
+    switch (c) {
+      case 'emp': if (HRP(u) || PAYP(u) || k === u.id) return v; { const o = { ...v }; SALARY.forEach(f => delete o[f]); return o; }
+      case 'audit': return OWNER(u) ? v : null;
+      case 'att': case 'leaves': return scope(v.emp) ? v : null;
+      case 'claims': case 'inc': return (scope(v.emp) || PAYP(u)) ? v : null;
+      case 'adv': return (HRP(u) || PAYP(u) || v.emp === u.id) ? v : null;
+      case 'bal': return scope(k) ? v : null;
+      case 'pay': return (HRP(u) || PAYP(u)) ? v : { ...v, rows: (v.rows || []).filter(r => r.emp === u.id) };
+      default: return v;
+    }
+  };
+}
+
+/* ---------- write rules ---------- */
+function canWrite(u, c, k, oldV, newV) {
+  if (c === 'audit') return !oldV && newV != null && newV.u === u.id; // append only, stamped as the writer
+  if (OWNER(u)) return true;
+  const rec = newV != null ? newV : oldV, self = rec && rec.emp === u.id;
+  switch (c) {
+    case 'emp': return HRP(u);
+    case 'cfg': case 'lt': case 'hol': case 'attClose': return HRP(u);
+    case 'tm': case 'im': case 'plans': case 'irate': case 'src': case 'walk': case 'vp': case 'vo': case 'lr': case 'dept': case 'ct': case 'pt': case 'fut': case 'pm': return PMP(u);
+    case 'br': case 'brm': case 'tg': case 'pts': case 'loc': case 'asg': return MGP(u) || (HRP(u) && (c === 'loc' || c === 'asg'));
+    case 'bal': return HRP(u) || MGP(u);
+    case 'pay': return HRP(u) || PAYP(u);
+    case 'adv': return HRP(u) || PAYP(u);
+    case 'att': return (self && (!oldV || oldV.emp === u.id)) || HRP(u) || MGP(u);
+    case 'leaves': case 'claims':
+      if (HRP(u) || MGP(u) || (c === 'claims' && PAYP(u))) return true;
+      return self && (!oldV ? newV.st === 'Pending' : oldV.st === newV.st && oldV.emp === u.id) || (self && !newV && !!oldV && oldV.st === 'Pending');
+    case 'farmers': case 'enq': case 'fu': case 'appr': case 'vis': case 'plan': case 'refr': case 'ssp': case 'sspc': case 'inc': case 'cvh': case 'vc': case 'rr':
+      return SALES(u) || HRP(u) || PAYP(u);
+    default: return false;
+  }
+}
+
+/* ---------- sessions ---------- */
+function cookieOf(req) { const m = /(?:^|;\s*)ffs=([^;]+)/.exec(req.headers.cookie || ''); return m ? m[1] : ''; }
+function sessionOf(req) {
+  const t = cookieOf(req); if (!t) return null;
+  const s = db.prepare('SELECT tok,uid,exp,must FROM sess WHERE tok=?').get(sha(t));
+  if (!s || s.exp < Date.now()) return null;
+  const e = empRec(s.uid); if (!e || !okSt(e)) return null;
+  db.prepare('UPDATE sess SET exp=? WHERE tok=?').run(Date.now() + SESS_MS, s.tok);
+  return { tok: s.tok, user: { id: e.id, name: e.name, roles: e.roles }, must: !!s.must };
+}
+function newSession(res, uid, must) {
+  const t = crypto.randomBytes(32).toString('base64url');
+  db.prepare('INSERT INTO sess(tok,uid,exp,must) VALUES(?,?,?,?)').run(sha(t), uid, Date.now() + SESS_MS, must ? 1 : 0);
+  res.setHeader('Set-Cookie', `ffs=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESS_MS / 1000}${SECURE ? '; Secure' : ''}`);
+}
+
+/* ---------- state building ---------- */
+function buildState(u, view) {
+  const S = {}, revs = {};
+  const ensure = c => { revs[c] = revs[c] || {}; };
+  for (const c of RECS) S[c] = []; for (const c of OBJS) S[c] = {};
+  const rows = q.all.all();
+  for (const r of rows) {
+    const c = r.c; if (!known(c)) continue;
+    let v = JSON.parse(r.v); v = view(c, r.k, v); if (v == null) continue;
+    ensure(c); revs[c][r.k] = r.rev;
+    if (RECS.has(c)) S[c].push(v); else if (OBJS.has(c)) S[c][r.k] = v; else S[c] = v;
+  }
+  S.audit.reverse(); // newest first, as the app expects
+  return { S, revs };
+}
+
+/* ---------- http plumbing ---------- */
+const IPHITS = new Map();
+function limited(ip) { const now = Date.now(), a = (IPHITS.get(ip) || []).filter(t => now - t < 600e3); a.push(now); IPHITS.set(ip, a); return a.length > 40; }
+function body(req) { return new Promise((res, rej) => { let n = 0; const ch = []; req.on('data', d => { n += d.length; if (n > MAXBODY) { rej(new Error('too large')); req.destroy(); } else ch.push(d); }); req.on('end', () => res(Buffer.concat(ch).toString('utf8'))); req.on('error', rej); }); }
+const send = (res, code, obj, hdr) => { const b = typeof obj === 'string' ? obj : JSON.stringify(obj); res.writeHead(code, { 'Content-Type': typeof obj === 'string' ? 'text/plain; charset=utf-8' : 'application/json', 'Cache-Control': 'no-store', ...hdr }); res.end(b); };
+const SEC = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(self), geolocation=(self)' };
+
+async function api(req, res, url) {
+  const m = req.method, p = url.pathname, ip = req.socket.remoteAddress || '';
+  if (p === '/api/ping') return send(res, 200, { ok: 1, app: 'ffdms' });
+  if (m !== 'GET' && (req.headers['x-ff'] !== '1')) return send(res, 403, { err: 'bad request' });
+  const raw = m === 'POST' ? await body(req) : '';
+  let B = {}; if (raw && p !== '/api/photo') { try { B = JSON.parse(raw); } catch (e) { return send(res, 400, { err: 'bad json' }); } }
+
+  if (p === '/api/boot') {
+    const s = sessionOf(req), out = { app: 'ffdms', user: null };
+    if (!s) return send(res, 200, out);
+    out.user = { ...s.user, must: s.must };
+    if (s.must) return send(res, 200, out);
+    const fresh = meta('fresh', '0') === '1' && OWNER(s.user);
+    out.fresh = fresh; const st = buildState(s.user, makeViewer(s.user)); out.S = st.S; out.revs = st.revs; out.rev = REV; out.ver = 1;
+    return send(res, 200, out);
+  }
+  if (p === '/api/login' && m === 'POST') {
+    if (limited(ip)) return send(res, 429, { err: 'Too many attempts. Wait a few minutes.' });
+    const id = String(B.id || '').trim().toUpperCase(), pw = String(B.pw || ''), bad = 'Invalid Employee ID or password';
+    if (!id || !pw) return send(res, 400, { err: 'Enter your Employee ID and password' });
+    const e = empRec(id), c = db.prepare('SELECT * FROM cred WHERE id=?').get(id);
+    if (c && c.locked > Date.now()) return send(res, 429, { err: 'Account locked after too many attempts. Try again in ' + Math.ceil((c.locked - Date.now()) / 6e4) + ' minute(s), or ask HR to reset it.' });
+    const h = await scrypt(pw, c ? c.salt : 'x'.repeat(32));
+    const ok = !!c && !!e && okSt(e) && crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(c.hash, 'hex'));
+    if (!ok) {
+      if (c) { const f = c.fails + 1; if (f >= LOCKN) { db.prepare('UPDATE cred SET fails=0,locked=? WHERE id=?').run(Date.now() + LOCKMS, id); audit(id, 'Login', 'Account', 'Locked after ' + LOCKN + ' failed attempts'); } else db.prepare('UPDATE cred SET fails=? WHERE id=?').run(f, id); }
+      audit(id, 'Login failed', id, 'Wrong password or inactive account'); return send(res, 401, { err: bad });
+    }
+    db.prepare('UPDATE cred SET fails=0,locked=0 WHERE id=?').run(id);
+    newSession(res, id, !!c.must); audit(id, 'Login', id, 'Signed in');
+    return send(res, 200, { ok: 1, must: !!c.must });
+  }
+  const s = sessionOf(req);
+  if (p === '/api/logout' && m === 'POST') { if (s) { db.prepare('DELETE FROM sess WHERE tok=?').run(s.tok); audit(s.user.id, 'Logout', s.user.id, B.auto ? 'Automatic' : 'Signed out'); } res.setHeader('Set-Cookie', 'ffs=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'); return send(res, 200, { ok: 1 }); }
+  if (!s) return send(res, 401, { err: 'login' });
+  const u = s.user;
+  if (p === '/api/password' && m === 'POST') {
+    const c = db.prepare('SELECT * FROM cred WHERE id=?').get(u.id), nw = String(B.nw || '');
+    if (!s.must) { const h = await scrypt(String(B.old || ''), c.salt); if (!crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(c.hash, 'hex'))) return send(res, 400, { err: 'Current password is wrong' }); }
+    const bad = pwBad(nw, u.id); if (bad) return send(res, 400, { err: bad });
+    await setPw(u.id, nw, false); db.prepare('UPDATE sess SET must=0 WHERE tok=?').run(s.tok); audit(u.id, 'Password', u.id, s.must ? 'Password set' : 'Changed');
+    return send(res, 200, { ok: 1 });
+  }
+  if (s.must) return send(res, 403, { err: 'Set a new password first' });
+  if (p === '/api/admin/reset' && m === 'POST') {
+    if (!HRP(u)) return send(res, 403, { err: 'Not allowed' });
+    const id = String(B.id || ''), e = empRec(id); if (!e) return send(res, 404, { err: 'No such employee' });
+    if (id !== u.id && OWNER(e) && !OWNER(u)) return send(res, 403, { err: 'Only the Owner can reset the Owner password' });
+    const t = tempPw(); await setPw(id, t, true); db.prepare('DELETE FROM sess WHERE uid=?').run(id);
+    audit(u.id, 'Password', id, B.isNew ? 'Initial temporary password issued' : 'Reset by ' + u.id);
+    return send(res, 200, { ok: 1, pw: t });
+  }
+  if (p === '/api/nid' && m === 'POST') {
+    const P = String(B.p || ''); if (!/^[A-Z]$/.test(P)) return send(res, 400, { err: 'bad prefix' });
+    const n = tx(() => {
+      let cur = +meta('seq' + P, 0);
+      if (!cur) { const rows = db.prepare("SELECT k FROM rec WHERE k GLOB ?").all(P + '[0-9]*'); rows.forEach(r => { const x = +r.k.slice(1); if (x > cur) cur = x; }); }
+      cur++; q.metaS.run('seq' + P, String(cur)); return cur;
+    });
+    return send(res, 200, { id: P + String(n).padStart(P === 'E' ? 3 : 4, '0') });
+  }
+  if (p === '/api/ops' && m === 'POST') {
+    const ops = Array.isArray(B.ops) ? B.ops : []; if (ops.length > 5000) return send(res, 400, { err: 'too many changes at once' });
+    const out = tx(() => ops.map(o => {
+      try {
+        const c = o.c, k = String(o.k);
+        if (!known(c) || !k || k.length > 120) return { denied: 1 };
+        const row = q.get.get(c, k), cur = row ? row.rev : 0, oldV = row && row.v ? JSON.parse(row.v) : null;
+        let nv = o.v === undefined ? null : o.v;
+        if (RECS.has(c) && nv != null && (typeof nv !== 'object' || Array.isArray(nv))) return { denied: 1 };
+        const same = row && row.v != null && nv != null && row.v === JSON.stringify(nv), gone = row && row.v == null && nv == null;
+        if (same || gone) return { ok: 1, rev: cur };
+        if ((o.base | 0) !== cur && !(row && row.v == null && !(o.base | 0))) { const view = makeViewer(u); return { conflict: 1, rev: cur, v: oldV == null ? null : view(c, k, oldV) }; }
+        if (!canWrite(u, c, k, oldV, nv)) return { denied: 1 };
+        if (c === 'emp' && nv && (!nv.id || nv.id !== k || !Array.isArray(nv.roles))) return { denied: 1 };
+        if (c === 'emp' && !nv) return { denied: 1 }; // people are never deleted, only deactivated
+        return { ok: 1, rev: putRec(c, k, nv, u.id) };
+      } catch (e) { return { denied: 1 }; }
+    }));
+    return send(res, 200, { res: out, rev: REV });
+  }
+  if (p === '/api/changes' && m === 'GET') {
+    const since = +url.searchParams.get('since') || 0, view = makeViewer(u), out = [];
+    for (const r of q.since.all(since)) {
+      if (!known(r.c)) continue;
+      const v = r.v == null ? null : view(r.c, r.k, JSON.parse(r.v));
+      out.push({ c: r.c, k: r.k, v, rev: r.rev, hide: r.v != null && v == null });
+    }
+    return send(res, 200, { rev: REV, ch: out });
+  }
+  if (p === '/api/init' && m === 'POST') { if (!OWNER(u) || meta('fresh', '0') !== '1') return send(res, 403, { err: 'Not allowed' }); q.metaS.run('fresh', '0'); audit(u.id, 'Setup', 'System', 'Initial data created'); return send(res, 200, { ok: 1 }); }
+  if (p === '/api/photo' && m === 'POST') {
+    const id = String(url.searchParams.get('id') || ''); if (!/^ffp_[A-Za-z0-9_.-]{1,80}$/.test(id) || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(raw) || raw.length > 4e6) return send(res, 400, { err: 'bad photo' });
+    db.prepare('INSERT INTO photo(id,data,uid,ts) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING').run(id, raw, u.id, tnow()); return send(res, 200, { ok: 1 });
+  }
+  if (p === '/api/photo' && m === 'GET') { const r = db.prepare('SELECT data FROM photo WHERE id=?').get(String(url.searchParams.get('id') || '')); return r ? send(res, 200, r.data) : send(res, 404, 'none'); }
+  if (p === '/api/export' && m === 'GET') {
+    if (!OWNER(u)) return send(res, 403, { err: 'Not allowed' });
+    const S = {}; for (const r of q.all.all()) { if (!known(r.c)) continue; const v = JSON.parse(r.v); if (RECS.has(r.c)) (S[r.c] = S[r.c] || []).push(v); else if (OBJS.has(r.c)) (S[r.c] = S[r.c] || {})[r.k] = v; else S[r.c] = v; }
+    audit(u.id, 'Export', 'System', 'Full data export');
+    return send(res, 200, { exported: tnow(), S }, { 'Content-Disposition': 'attachment; filename="ffdms-export-' + tnow().slice(0, 10) + '.json"' });
+  }
+  return send(res, 404, { err: 'not found' });
+}
+
+const INDEX = path.join(__dirname, 'public', 'index.html');
+const server = http.createServer(async (req, res) => {
+  for (const [k, v] of Object.entries(SEC)) res.setHeader(k, v);
+  try {
+    const url = new URL(req.url, 'http://x');
+    if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+    if (url.pathname === '/health') return send(res, 200, { ok: 1 });
+    if (url.pathname === '/' || url.pathname === '/index.html') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(fs.readFileSync(INDEX)); }
+    send(res, 404, 'Not found');
+  } catch (e) { console.error(e); try { send(res, 500, { err: 'server error' }); } catch (x) {} }
+});
+
+/* ---------- first start, backups, cleanup ---------- */
+function firstStart() {
+  if (db.prepare("SELECT COUNT(*) n FROM rec WHERE c='emp'").get().n) return;
+  const pw = tempPw();
+  tx(() => { putRec('emp', 'E001', { id: 'E001', name: 'Owner', roles: ['Owner'], dept: 'Management', st: 'Active', basic: 0, hra: 0, al: 0, pf: 0, esic: 0, uan: '', join: tnow().slice(0, 10) }, 'E001'); q.metaS.run('fresh', '1'); });
+  setPw('E001', pw, true).then(() => {
+    const msg = `\n==============================================\n First start: Owner login created\n   Employee ID : E001\n   Password    : ${pw}\n You must set a new password at first sign-in.\n==============================================\n`;
+    console.log(msg); fs.writeFileSync(path.join(DATA, 'FIRST_LOGIN.txt'), msg + '\nDelete this file after you sign in.\n');
+  });
+}
+function backup() {
+  try {
+    const f = path.join(DATA, 'backups', 'ffdms-' + tnow().slice(0, 10) + '.db');
+    if (!fs.existsSync(f)) { db.exec(`VACUUM INTO '${f.replace(/'/g, "''")}'`); }
+    const old = fs.readdirSync(path.join(DATA, 'backups')).filter(x => x.endsWith('.db')).sort().slice(0, -14); old.forEach(x => fs.unlinkSync(path.join(DATA, 'backups', x)));
+  } catch (e) { console.error('backup failed', e.message); }
+}
+firstStart(); backup();
+setInterval(() => { backup(); db.prepare('DELETE FROM sess WHERE exp<?').run(Date.now()); }, 3600e3).unref();
+if (require.main === module) server.listen(PORT, HOST, () => console.log(`Farmer First DMS running on http://localhost:${PORT}  (data: ${DATA})`));
+module.exports = { server, db };

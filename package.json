@@ -1,0 +1,8 @@
+{
+  "name": "farmer-first-dms",
+  "version": "1.0.0",
+  "description": "Farmer First DMS - Enquiry + HRMS for a tractor/implement dealership (Node + SQLite, no dependencies)",
+  "private": true,
+  "engines": { "node": ">=22.5" },
+  "scripts": { "start": "node --experimental-sqlite --no-warnings server.js" }
+}

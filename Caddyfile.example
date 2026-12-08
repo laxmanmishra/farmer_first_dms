@@ -1,0 +1,5 @@
+# HTTPS is required for phone camera + GPS. Replace the domain.
+dms.example.com {
+  reverse_proxy localhost:3000
+}
+# then run the app with COOKIE_SECURE=1
