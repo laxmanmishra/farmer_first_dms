@@ -40,7 +40,7 @@ const q = {
 const meta = (k, d) => { const r = q.metaG.get(k); return r ? r.v : d; };
 const tx = f => { db.exec('BEGIN IMMEDIATE'); try { const r = f(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
 function putRec(c, k, v, uid) { const rev = ++REV; q.up.run(c, k, v == null ? null : JSON.stringify(v), rev, tnow(), uid || null); return rev; }
-function audit(u, a, r, d) { putRec('audit', rid(4), { i: rid(4), t: tnow(), u: u || '-', a, r: r || '', d: d || '' }, u); }
+function audit(u, a, r, d) { const i = rid(4); putRec('audit', i, { i, t: tnow(), u: u || '-', a, r: r || '', d: d || '' }, u); }
 
 /* ---------- passwords ---------- */
 const scrypt = (pw, salt) => new Promise((res, rej) => crypto.scrypt(pw, salt, 64, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (e, k) => e ? rej(e) : res(k.toString('hex'))));
@@ -269,6 +269,11 @@ const server = http.createServer(async (req, res) => {
 });
 
 /* ---------- first start, backups, cleanup ---------- */
+function fixAuditKeys() { // repair: earlier versions stored audit rows under a key different from their own id
+  const bad = db.prepare("SELECT k,v FROM rec WHERE c='audit' AND v IS NOT NULL").all().filter(r => { try { return JSON.parse(r.v).i !== r.k; } catch (e) { return false; } });
+  if (bad.length) tx(() => bad.forEach(r => { const v = JSON.parse(r.v); putRec('audit', r.k, null, null); putRec('audit', v.i, v, v.u); }));
+}
+fixAuditKeys();
 function firstStart() {
   if (db.prepare("SELECT COUNT(*) n FROM rec WHERE c='emp'").get().n) return;
   const pw = tempPw();
