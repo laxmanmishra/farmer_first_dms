@@ -203,6 +203,30 @@ async function api(req, res, url) {
     audit(u.id, 'Password', id, B.isNew ? 'Initial temporary password issued' : 'Reset by ' + u.id);
     return send(res, 200, { ok: 1, pw: t });
   }
+  if (p === '/api/admin/rename' && m === 'POST') { // change an employee ID everywhere (records, keys, login, sessions)
+    if (!HRP(u)) return send(res, 403, { err: 'Not allowed' });
+    const from = String(B.from || ''), to = String(B.to || '').trim(), e = empRec(from);
+    if (!e) return send(res, 404, { err: 'No such employee' });
+    if (!/^[A-Za-z0-9_-]{2,15}$/.test(to)) return send(res, 400, { err: 'ID can have letters, digits, - and _ only (2 to 15 characters)' });
+    if (from === u.id) return send(res, 400, { err: 'You cannot change the ID of the account you are signed in with' });
+    if (OWNER(e) && !OWNER(u)) return send(res, 403, { err: 'Only the Owner can change the Owner ID' });
+    if (allEmps().some(x => x.id.toLowerCase() === to.toLowerCase())) return send(res, 409, { err: 'That ID is already used by another employee' });
+    const rw = x => typeof x === 'string' ? (x === from ? to : x) : Array.isArray(x) ? x.map(rw) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k === from ? to : k.startsWith(from + '|') ? to + k.slice(from.length) : k, rw(v)])) : x;
+    const n = tx(() => {
+      let cnt = 0;
+      for (const r of db.prepare('SELECT c,k,v FROM rec WHERE v IS NOT NULL').all()) {
+        const nv = JSON.stringify(rw(JSON.parse(r.v))), nk = r.k === from ? to : r.k.startsWith(from + '|') ? to + r.k.slice(from.length) : r.k;
+        if (nv === r.v && nk === r.k) continue;
+        if (nk !== r.k) putRec(r.c, r.k, null, u.id);
+        putRec(r.c, nk, JSON.parse(nv), u.id); cnt++;
+      }
+      db.prepare('UPDATE cred SET id=? WHERE id=?').run(to, from);
+      db.prepare('UPDATE sess SET uid=? WHERE uid=?').run(to, from);
+      audit(u.id, 'Employee', to, 'Employee ID changed from ' + from + ' to ' + to);
+      return cnt;
+    });
+    return send(res, 200, { ok: 1, changed: n });
+  }
   if (p === '/api/nid' && m === 'POST') {
     const P = String(B.p || ''); if (!/^[A-Z]$/.test(P)) return send(res, 400, { err: 'bad prefix' });
     const n = tx(() => {
