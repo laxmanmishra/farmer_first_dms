@@ -19,9 +19,9 @@ CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY,data TEXT NOT NULL,uid TEXT
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
 
 /* ---------- collections ---------- */
-const RECS = new Set(['emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr']);
+const RECS = new Set(['task', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr']);
 const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
-const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct']);
+const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'tp']);
 const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
 
 /* ---------- small helpers ---------- */
@@ -79,6 +79,7 @@ function makeViewer(u) {
     switch (c) {
       case 'emp': if (HRP(u) || PAYP(u) || k === u.id) return v; { const o = { ...v }; SALARY.forEach(f => delete o[f]); return o; }
       case 'audit': return OWNER(u) ? v : null;
+      case 'task': return (OWNER(u) || GMP(u) || v.to === u.id || v.by === u.id || (SMonly(u) && T().has(v.to))) ? v : null;
       case 'att': case 'leaves': return scope(v.emp) ? v : null;
       case 'claims': case 'inc': return (scope(v.emp) || PAYP(u)) ? v : null;
       case 'adv': return (HRP(u) || PAYP(u) || v.emp === u.id) ? v : null;
@@ -96,8 +97,18 @@ function canWrite(u, c, k, oldV, newV) {
   const rec = newV != null ? newV : oldV, self = rec && rec.emp === u.id;
   switch (c) {
     case 'emp': return HRP(u);
+    case 'task': {
+      const mgr = has(u, 'HR Manager', 'Service Manager', 'Accounts Manager');
+      const canAssign = to => !!empRec(to) && (to === u.id || GMP(u) || mgr || (SMonly(u) && teamIds(u.id, allEmps()).has(to)));
+      if (!oldV) return !!newV && newV.by === u.id && canAssign(newV.to);
+      if (!newV) return oldV.by === u.id || GMP(u);
+      const FIX = ['title', 'desc', 'to', 'by', 'due', 'pri', 'ref', 'cd'], fixed = FIX.every(f => JSON.stringify(oldV[f]) === JSON.stringify(newV[f]));
+      if (oldV.by === u.id || GMP(u)) return newV.by === oldV.by && (newV.to === oldV.to || canAssign(newV.to));
+      if (oldV.to === u.id || (SMonly(u) && teamIds(u.id, allEmps()).has(oldV.to))) return fixed;
+      return false;
+    }
     case 'cfg': case 'lt': case 'hol': case 'attClose': return HRP(u);
-    case 'tm': case 'im': case 'plans': case 'irate': case 'src': case 'walk': case 'vp': case 'vo': case 'lr': case 'dept': case 'ct': case 'pt': case 'fut': case 'pm': return PMP(u);
+    case 'tm': case 'im': case 'plans': case 'irate': case 'src': case 'walk': case 'vp': case 'vo': case 'lr': case 'dept': case 'ct': case 'pt': case 'fut': case 'pm': case 'tp': return PMP(u);
     case 'br': case 'brm': case 'tg': case 'pts': case 'loc': case 'asg': return MGP(u) || (HRP(u) && (c === 'loc' || c === 'asg'));
     case 'bal': return HRP(u) || MGP(u);
     case 'pay': return HRP(u) || PAYP(u);
@@ -198,6 +209,7 @@ async function api(req, res, url) {
   if (p === '/api/admin/reset' && m === 'POST') {
     if (!HRP(u)) return send(res, 403, { err: 'Not allowed' });
     const id = String(B.id || ''), e = empRec(id); if (!e) return send(res, 404, { err: 'No such employee' });
+    if (id === u.id) return send(res, 400, { err: 'Use Change password for your own account' });
     if (id !== u.id && OWNER(e) && !OWNER(u)) return send(res, 403, { err: 'Only the Owner can reset the Owner password' });
     const t = tempPw(); await setPw(id, t, true); db.prepare('DELETE FROM sess WHERE uid=?').run(id);
     audit(u.id, 'Password', id, B.isNew ? 'Initial temporary password issued' : 'Reset by ' + u.id);
