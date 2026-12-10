@@ -20,8 +20,8 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
 
 /* ---------- collections ---------- */
 const RECS = new Set(['emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr']);
-const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh', 'vgeo']);
-const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'mb']);
+const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
+const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct']);
 const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
 
 /* ---------- small helpers ---------- */
@@ -97,8 +97,7 @@ function canWrite(u, c, k, oldV, newV) {
   switch (c) {
     case 'emp': return HRP(u);
     case 'cfg': case 'lt': case 'hol': case 'attClose': return HRP(u);
-    case 'vgeo': return MGP(u) || HRP(u);
-    case 'tm': case 'im': case 'plans': case 'irate': case 'src': case 'walk': case 'vp': case 'vo': case 'lr': case 'dept': case 'ct': case 'pt': case 'fut': case 'pm': case 'mb': return PMP(u);
+    case 'tm': case 'im': case 'plans': case 'irate': case 'src': case 'walk': case 'vp': case 'vo': case 'lr': case 'dept': case 'ct': case 'pt': case 'fut': case 'pm': return PMP(u);
     case 'br': case 'brm': case 'tg': case 'pts': case 'loc': case 'asg': return MGP(u) || (HRP(u) && (c === 'loc' || c === 'asg'));
     case 'bal': return HRP(u) || MGP(u);
     case 'pay': return HRP(u) || PAYP(u);
