@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY,data TEXT NOT NULL,uid TEXT
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
 
 /* ---------- collections ---------- */
-const RECS = new Set(['task', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr']);
+const RECS = new Set(['task', 'mr', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr']);
 const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
 const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'tp']);
 const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
@@ -79,6 +79,7 @@ function makeViewer(u) {
     switch (c) {
       case 'emp': if (HRP(u) || PAYP(u) || k === u.id) return v; { const o = { ...v }; SALARY.forEach(f => delete o[f]); return o; }
       case 'audit': return OWNER(u) ? v : null;
+      case 'mr': return (OWNER(u) || GMP(u) || HRP(u) || v.emp === u.id || (SMonly(u) && T().has(v.emp))) ? v : null;
       case 'task': return (OWNER(u) || GMP(u) || v.to === u.id || v.by === u.id || (SMonly(u) && T().has(v.to))) ? v : null;
       case 'att': case 'leaves': return scope(v.emp) ? v : null;
       case 'claims': case 'inc': return (scope(v.emp) || PAYP(u)) ? v : null;
@@ -91,12 +92,42 @@ function makeViewer(u) {
 }
 
 /* ---------- write rules ---------- */
+// A new or changed meter start must not be lower than the same person's previous recorded end reading.
+function meterOk(u, oldV, newV) {
+  if (!newV || newV.m1 == null || (oldV && oldV.m1 === newV.m1)) return true;
+  if (newV.rp) { // lower start allowed only for the General Manager/Owner, or with an approved reset request
+    if (GMP(u)) return true;
+    const r = newV.rq && q.get.get('mr', newV.rq), m = r && r.v ? JSON.parse(r.v) : null;
+    return !!m && m.emp === newV.emp && m.new === +newV.m1 && (m.st === 'Approved' || (m.st === 'Used' && m.ud === newV.date));
+  }
+  let pv = null;
+  for (const r of q.byc.all('att')) {
+    let x; try { x = JSON.parse(r.v); } catch (e) { continue; }
+    if (x.emp === newV.emp && x.date < newV.date && x.m2 != null && (!pv || x.date > pv.date)) pv = x;
+  }
+  return !pv || +newV.m1 >= +pv.m2;
+}
 function canWrite(u, c, k, oldV, newV) {
   if (c === 'audit') return !oldV && newV != null && newV.u === u.id; // append only, stamped as the writer
+  if (c === 'att' && !meterOk(u, oldV, newV)) return false;
   if (OWNER(u)) return true;
   const rec = newV != null ? newV : oldV, self = rec && rec.emp === u.id;
   switch (c) {
     case 'emp': return HRP(u);
+    case 'mr': {
+      if (!oldV) {
+        if (!newV || newV.emp !== u.id || !has(u, 'Salesperson') || !['Pending Manager', 'Pending GM'].includes(newV.st)) return false;
+        const all = allEmps();
+        return newV.st === 'Pending Manager' || !all.some(x => x.roles.includes('Sales Manager') && okSt(x) && teamIds(x.id, all).has(u.id));
+      }
+      if (!newV) return false;
+      const FX = ['id', 'emp', 'new', 'prev', 'pd', 'rs', 'cd', 'mg'];
+      if (!FX.every(f => JSON.stringify(oldV[f]) === JSON.stringify(newV[f]))) return false;
+      const t = (a, b) => oldV.st === a && newV.st === b;
+      if (has(u, 'Sales Manager') && oldV.emp !== u.id && teamIds(u.id, allEmps()).has(oldV.emp) && (t('Pending Manager', 'Pending GM') || t('Pending Manager', 'Rejected'))) return true;
+      if (GMP(u) && oldV.emp !== u.id && (t('Pending GM', 'Approved') || t('Pending GM', 'Rejected'))) return true;
+      return oldV.emp === u.id && t('Approved', 'Used');
+    }
     case 'task': {
       const mgr = has(u, 'HR Manager', 'Service Manager', 'Accounts Manager');
       const canAssign = to => !!empRec(to) && (to === u.id || GMP(u) || mgr || (SMonly(u) && teamIds(u.id, allEmps()).has(to)));
