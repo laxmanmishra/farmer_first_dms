@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY,data TEXT NOT NULL,uid TEXT
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
 
 /* ---------- collections ---------- */
-const RECS = new Set(['task', 'mr', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr']);
+const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr']);
 const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
 const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'tp']);
 const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
@@ -51,19 +51,20 @@ const tempPw = () => 'Ff' + rid(3) + '@' + (10 + crypto.randomInt(90));
 /* ---------- people and roles ---------- */
 const empRec = id => { const r = q.get.get('emp', id); return r && r.v ? JSON.parse(r.v) : null; };
 const okSt = e => e && ['Active', 'Probation', 'On Leave'].includes(e.st);
-const has = (u, ...r) => r.some(x => u.roles.includes(x));
-const OWNER = u => has(u, 'Owner'), HRP = u => has(u, 'Owner', 'HR Manager'), GMP = u => has(u, 'Owner', 'General Manager');
+const has = (u, ...r) => r.some(x => u.roles.includes(x) || (x === 'Sales Manager' && u.roles.includes('Telecaller Manager')));
+const OWNER = u => has(u, 'Owner'), HRP = u => has(u, 'Owner', 'General Manager', 'HR Manager'), GMP = u => has(u, 'Owner', 'General Manager');
 const MGP = u => has(u, 'Owner', 'General Manager', 'Sales Manager'), PMP = u => MGP(u) || HRP(u) || has(u, 'Admin');
-const PAYP = u => has(u, 'Accounts Manager', 'Accounts Executive', 'Owner'), SALES = u => MGP(u) || has(u, 'Salesperson', 'Telecaller');
+const PAYP = u => has(u, 'Head Accountant', 'Accountant', 'Owner'), SALES = u => MGP(u) || has(u, 'Salesman', 'Telecaller');
 const SMonly = u => has(u, 'Sales Manager') && !has(u, 'Owner', 'General Manager', 'HR Manager');
 function allEmps() { return q.byc.all('emp').map(r => JSON.parse(r.v)); }
 function teamIds(mid, emps) {
   const brm = {}; q.byc.all('brm').forEach(r => brm[r.k] = JSON.parse(r.v));
   const br = (() => { const r = q.get.get('br', '*'); return r && r.v ? JSON.parse(r.v) : []; })();
-  const firstSM = (emps.find(x => x.roles.includes('Sales Manager') && okSt(x)) || {}).id || '';
-  const isTC = x => x.roles.includes('Telecaller') && !x.roles.includes('Salesperson');
-  const mgrOf = x => x.mgr || brm[isTC(x) ? br[0] : x.br] || firstSM;
-  return new Set(emps.filter(x => x.id !== mid && (x.roles.includes('Salesperson') || x.roles.includes('Telecaller')) && mgrOf(x) === mid).map(x => x.id));
+  const firstSM = (emps.find(x => (x.roles.includes('Sales Manager') || x.roles.includes('Telecaller Manager')) && okSt(x)) || {}).id || '';
+  const isTC = x => x.roles.includes('Telecaller') && !x.roles.includes('Salesman');
+  const firstSV = (emps.find(x => x.roles.includes('Service Manager') && okSt(x)) || {}).id || '';
+  const mgrOf = x => x.roles.includes('Mechanic') ? (x.mgr || firstSV) : (x.mgr || brm[isTC(x) ? br[0] : x.br] || firstSM);
+  return new Set(emps.filter(x => x.id !== mid && (x.roles.includes('Salesman') || x.roles.includes('Telecaller') || x.roles.includes('Mechanic')) && mgrOf(x) === mid).map(x => x.id));
 }
 
 /* ---------- read rules: what each person may receive ---------- */
@@ -79,9 +80,14 @@ function makeViewer(u) {
     switch (c) {
       case 'emp': if (HRP(u) || PAYP(u) || k === u.id) return v; { const o = { ...v }; SALARY.forEach(f => delete o[f]); return o; }
       case 'audit': return OWNER(u) ? v : null;
-      case 'mr': return (OWNER(u) || GMP(u) || HRP(u) || v.emp === u.id || (SMonly(u) && T().has(v.emp))) ? v : null;
+      case 'sr': return (OWNER(u) || GMP(u) || has(u, 'Service Manager') || v.by === u.id || v.asg === u.id || (SMonly(u) && T().has(v.by))) ? v : null;
+      case 'qt': return (OWNER(u) || GMP(u) || v.by === u.id || (SMonly(u) && T().has(v.by))) ? v : null;
+      case 'spp': case 'spm': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Mechanic', 'Spare Parts Manager')) ? v : null;
+      case 'spc': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager')) ? v : null;
+      case 'dq': case 'pdc': return (OWNER(u) || GMP(u) || PAYP(u)) ? v : null;
+      case 'mr': return (OWNER(u) || GMP(u) || HRP(u) || v.emp === u.id || ((SMonly(u) || has(u, 'Service Manager')) && T().has(v.emp))) ? v : null;
       case 'task': return (OWNER(u) || GMP(u) || v.to === u.id || v.by === u.id || (SMonly(u) && T().has(v.to))) ? v : null;
-      case 'att': case 'leaves': return scope(v.emp) ? v : null;
+      case 'att': case 'leaves': return (scope(v.emp) || (c === 'att' && has(u, 'Service Manager') && T().has(v.emp))) ? v : null;
       case 'claims': case 'inc': return (scope(v.emp) || PAYP(u)) ? v : null;
       case 'adv': return (HRP(u) || PAYP(u) || v.emp === u.id) ? v : null;
       case 'bal': return scope(k) ? v : null;
@@ -114,22 +120,42 @@ function canWrite(u, c, k, oldV, newV) {
   const rec = newV != null ? newV : oldV, self = rec && rec.emp === u.id;
   switch (c) {
     case 'emp': return HRP(u);
+    case 'dq': case 'pdt': case 'pdc': return GMP(u) || PAYP(u);
+    case 'qt': {
+      if (!oldV) return !!newV && newV.by === u.id && newV.st === 'Given' && (has(u, 'Salesman', 'Sales Manager') || GMP(u)) && Array.isArray(newV.lines) && newV.lines.length > 0 && newV.lines.length <= 3;
+      if (!newV) return false;
+      const FX = ['id', 'fid', 'fn', 'fm', 'fv', 'lines', 'vu', 'nt', 'by', 'cd'];
+      if (!FX.every(f => JSON.stringify(oldV[f]) === JSON.stringify(newV[f]))) return false;
+      return oldV.st === 'Given' && ['Accepted', 'Declined'].includes(newV.st) && (oldV.by === u.id || GMP(u) || (SMonly(u) && teamIds(u.id, allEmps()).has(oldV.by)));
+    }
+    case 'sr': {
+      const sv = GMP(u) || has(u, 'Service Manager');
+      if (!oldV) return !!newV && newV.by === u.id && newV.st === 'New' && (sv || has(u, 'Salesman', 'Telecaller', 'Sales Manager'));
+      if (!newV) return false;
+      const FX = ['id', 'fid', 'fn', 'fm', 'fv', 'eq', 'typ', 'pri', 'desc', 'pd', 'by', 'cd'];
+      if (!FX.every(f => JSON.stringify(oldV[f]) === JSON.stringify(newV[f]))) return false;
+      if (sv) return true;
+      if (oldV.by === u.id && oldV.st === 'New' && newV.st === 'Cancelled' && newV.asg === oldV.asg) return true;
+      return oldV.asg === u.id && newV.asg === oldV.asg && newV.lc === oldV.lc && newV.vd === oldV.vd && ((oldV.st === 'Accepted' && ['In progress', 'Done'].includes(newV.st)) || (oldV.st === 'In progress' && newV.st === 'Done') || oldV.st === newV.st);
+    }
+    case 'spp': case 'spc': return GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager');
+    case 'spm': return !oldV && !!newV && newV.by === u.id && (GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager') || (has(u, 'Mechanic') && newV.ty === 'Out' && +newV.q < 0));
     case 'mr': {
       if (!oldV) {
-        if (!newV || newV.emp !== u.id || !has(u, 'Salesperson') || !['Pending Manager', 'Pending GM'].includes(newV.st)) return false;
+        if (!newV || newV.emp !== u.id || !has(u, 'Salesman', 'Mechanic') || !['Pending Manager', 'Pending GM'].includes(newV.st)) return false;
         const all = allEmps();
-        return newV.st === 'Pending Manager' || !all.some(x => x.roles.includes('Sales Manager') && okSt(x) && teamIds(x.id, all).has(u.id));
+        return newV.st === 'Pending Manager' || !all.some(x => (x.roles.includes('Sales Manager') || x.roles.includes('Telecaller Manager') || x.roles.includes('Service Manager')) && okSt(x) && teamIds(x.id, all).has(u.id));
       }
       if (!newV) return false;
       const FX = ['id', 'emp', 'new', 'prev', 'pd', 'rs', 'cd', 'mg'];
       if (!FX.every(f => JSON.stringify(oldV[f]) === JSON.stringify(newV[f]))) return false;
       const t = (a, b) => oldV.st === a && newV.st === b;
-      if (has(u, 'Sales Manager') && oldV.emp !== u.id && teamIds(u.id, allEmps()).has(oldV.emp) && (t('Pending Manager', 'Pending GM') || t('Pending Manager', 'Rejected'))) return true;
+      if (has(u, 'Sales Manager', 'Service Manager') && oldV.emp !== u.id && teamIds(u.id, allEmps()).has(oldV.emp) && (t('Pending Manager', 'Pending GM') || t('Pending Manager', 'Rejected'))) return true;
       if (GMP(u) && oldV.emp !== u.id && (t('Pending GM', 'Approved') || t('Pending GM', 'Rejected'))) return true;
       return oldV.emp === u.id && t('Approved', 'Used');
     }
     case 'task': {
-      const mgr = has(u, 'HR Manager', 'Service Manager', 'Accounts Manager');
+      const mgr = has(u, 'HR Manager', 'Service Manager', 'Head Accountant');
       const canAssign = to => !!empRec(to) && (to === u.id || GMP(u) || mgr || (SMonly(u) && teamIds(u.id, allEmps()).has(to)));
       if (!oldV) return !!newV && newV.by === u.id && canAssign(newV.to);
       if (!newV) return oldV.by === u.id || GMP(u);
@@ -293,6 +319,7 @@ async function api(req, res, url) {
         if ((o.base | 0) !== cur && !(row && row.v == null && !(o.base | 0))) { const view = makeViewer(u); return { conflict: 1, rev: cur, v: oldV == null ? null : view(c, k, oldV) }; }
         if (!canWrite(u, c, k, oldV, nv)) return { denied: 1 };
         if (c === 'emp' && nv && (!nv.id || nv.id !== k || !Array.isArray(nv.roles))) return { denied: 1 };
+        if (c === 'emp' && nv && nv.roles.length > 1 && nv.roles.some(r => r === 'Salesman' || r === 'Mechanic') && !(oldV && JSON.stringify([...oldV.roles].sort()) === JSON.stringify([...nv.roles].sort()))) return { denied: 1 }; // field staff hold no other role
         if (c === 'emp' && !nv) return { denied: 1 }; // people are never deleted, only deactivated
         return { ok: 1, rev: putRec(c, k, nv, u.id) };
       } catch (e) { return { denied: 1 }; }
@@ -341,6 +368,12 @@ function fixAuditKeys() { // repair: earlier versions stored audit rows under a 
   if (bad.length) tx(() => bad.forEach(r => { const v = JSON.parse(r.v); putRec('audit', r.k, null, null); putRec('audit', v.i, v, v.u); }));
 }
 fixAuditKeys();
+function migRoles() { // role names changed: Salesperson > Salesman, Accounts Manager > Head Accountant, Accounts Executive > Accountant
+  const RN = { 'Salesperson': 'Salesman', 'Accounts Manager': 'Head Accountant', 'Accounts Executive': 'Accountant' };
+  const rows = db.prepare("SELECT k,v FROM rec WHERE c='emp' AND v IS NOT NULL").all().filter(r => { try { return (JSON.parse(r.v).roles || []).some(x => RN[x]); } catch (e) { return false; } });
+  if (rows.length) tx(() => rows.forEach(r => { const v = JSON.parse(r.v); v.roles = [...new Set(v.roles.map(x => RN[x] || x))]; putRec('emp', r.k, v, 'E001'); }));
+}
+migRoles();
 function firstStart() {
   if (db.prepare("SELECT COUNT(*) n FROM rec WHERE c='emp'").get().n) return;
   const pw = tempPw();
