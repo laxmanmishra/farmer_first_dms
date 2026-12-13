@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY,data TEXT NOT NULL,uid TEXT
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
 
 /* ---------- collections ---------- */
-const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr']);
+const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'jc', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr']);
 const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
 const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'tp']);
 const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
@@ -80,8 +80,10 @@ function makeViewer(u) {
     switch (c) {
       case 'emp': if (HRP(u) || PAYP(u) || k === u.id) return v; { const o = { ...v }; SALARY.forEach(f => delete o[f]); return o; }
       case 'audit': return OWNER(u) ? v : null;
-      case 'sr': return (OWNER(u) || GMP(u) || has(u, 'Service Manager') || v.by === u.id || v.asg === u.id || (SMonly(u) && T().has(v.by))) ? v : null;
-      case 'qt': return (OWNER(u) || GMP(u) || v.by === u.id || (SMonly(u) && T().has(v.by))) ? v : null;
+      case 'sr': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Cashier', 'Service Manager') || v.by === u.id || v.asg === u.id || (SMonly(u) && T().has(v.by))) ? v : null;
+      case 'jc': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Cashier', 'Service Manager') || v.mc === u.id || v.rb === u.id || (SMonly(u) && T().has(v.rb))) ? v : null;
+      case 'dqg': return (OWNER(u) || GMP(u) || PAYP(u) || v.sm === u.id || (SMonly(u) && T().has(v.sm))) ? v : null;
+      case 'qt': return (OWNER(u) || GMP(u) || v.by === u.id || v.sm === u.id || (SMonly(u) && (T().has(v.by) || T().has(v.sm)))) ? v : null;
       case 'spp': case 'spm': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Mechanic', 'Spare Parts Manager')) ? v : null;
       case 'spc': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager')) ? v : null;
       case 'dq': case 'pdc': return (OWNER(u) || GMP(u) || PAYP(u)) ? v : null;
@@ -120,13 +122,34 @@ function canWrite(u, c, k, oldV, newV) {
   const rec = newV != null ? newV : oldV, self = rec && rec.emp === u.id;
   switch (c) {
     case 'emp': return HRP(u);
-    case 'dq': case 'pdt': case 'pdc': return GMP(u) || PAYP(u);
+    case 'dq': case 'dqg': case 'pdt': case 'pdc': return GMP(u) || PAYP(u);
     case 'qt': {
-      if (!oldV) return !!newV && newV.by === u.id && newV.st === 'Given' && (has(u, 'Salesman', 'Sales Manager') || GMP(u)) && Array.isArray(newV.lines) && newV.lines.length > 0 && newV.lines.length <= 3;
+      if (!oldV) return !!newV && newV.by === u.id && newV.st === 'Given' && (has(u, 'Salesman', 'Sales Manager') || GMP(u)) && Array.isArray(newV.lines) && newV.lines.length > 0 && newV.lines.length <= 10;
       if (!newV) return false;
-      const FX = ['id', 'fid', 'fn', 'fm', 'fv', 'lines', 'vu', 'nt', 'by', 'cd'];
+      const FX = ['id', 'fid', 'fn', 'fm', 'fv', 'lines', 'vu', 'nt', 'by', 'sm', 'cd'];
       if (!FX.every(f => JSON.stringify(oldV[f]) === JSON.stringify(newV[f]))) return false;
-      return oldV.st === 'Given' && ['Accepted', 'Declined'].includes(newV.st) && (oldV.by === u.id || GMP(u) || (SMonly(u) && teamIds(u.id, allEmps()).has(oldV.by)));
+      return oldV.st === 'Given' && ['Accepted', 'Declined'].includes(newV.st) && (oldV.by === u.id || oldV.sm === u.id || GMP(u) || (SMonly(u) && (teamIds(u.id, allEmps()).has(oldV.by) || teamIds(u.id, allEmps()).has(oldV.sm))));
+    }
+    case 'jc': {
+      if (!newV || newV.id !== k) return false;
+      const srr = (() => { const r = q.get.get('sr', k); return r && r.v ? JSON.parse(r.v) : null; })();
+      if (!srr) return false;
+      if (GMP(u) || has(u, 'Service Manager')) return true;
+      const same = (fl) => Object.keys({ ...(oldV || {}), ...newV }).every(f => fl.includes(f) || JSON.stringify((oldV || {})[f]) === JSON.stringify(newV[f]));
+      if (has(u, 'Mechanic') && srr.asg === u.id && ['Accepted', 'In progress', 'Parts pending'].includes(srr.st)) {
+        if (oldV && (oldV.bl === 'Paid' || oldV.inv)) return false;
+        if (!Array.isArray(newV.parts) || newV.parts.length > 20) return false;
+        if (!oldV) return newV.rb === srr.by && newV.mc === srr.asg && newV.fn === srr.fn && newV.fm === srr.fm && newV.eq === srr.eq && newV.typ === srr.typ && newV.cd === srr.cd && !newV.cv && !newV.bl && !(+newV.la) && !(+newV.wv);
+        const keep = (oldV.parts || []);
+        return same(['hr', 'fd', 'wk', 'lh', 'nd', 'parts', 'sg', 'rt', 'fb', 'dn', 'ws', 'cr']) && newV.parts.length >= keep.length && JSON.stringify(newV.parts.slice(0, keep.length)) === JSON.stringify(keep);
+      }
+      if (has(u, 'Mechanic') && srr.asg === u.id && srr.st === 'Done' && oldV && !oldV.dn && newV.dn && same(['dn', 'cr']) && (oldV.cr || newV.cr)) return true;
+      if ((PAYP(u) || has(u, 'Cashier')) && oldV && oldV.cv) {
+        if (!oldV.inv && newV.inv && srr.st === 'Done' && same(['inv', 'invd'])) return true; // invoice generated
+        if (oldV.inv && !oldV.bl && newV.bl === 'Received' && newV.rcb === u.id && same(['bl', 'pm', 'pdt', 'pref', 'rcb', 'rn'])) return true; // payment receipt
+        if (PAYP(u) && oldV.bl === 'Received' && newV.bl === 'Paid' && oldV.rcb !== u.id && newV.cf === u.id && same(['bl', 'cf', 'cfd'])) return true; // accounts confirmation
+      }
+      return false;
     }
     case 'sr': {
       const sv = GMP(u) || has(u, 'Service Manager');
@@ -136,7 +159,7 @@ function canWrite(u, c, k, oldV, newV) {
       if (!FX.every(f => JSON.stringify(oldV[f]) === JSON.stringify(newV[f]))) return false;
       if (sv) return true;
       if (oldV.by === u.id && oldV.st === 'New' && newV.st === 'Cancelled' && newV.asg === oldV.asg) return true;
-      return oldV.asg === u.id && newV.asg === oldV.asg && newV.lc === oldV.lc && newV.vd === oldV.vd && ((oldV.st === 'Accepted' && ['In progress', 'Done'].includes(newV.st)) || (oldV.st === 'In progress' && newV.st === 'Done') || oldV.st === newV.st);
+      return oldV.asg === u.id && newV.asg === oldV.asg && newV.lc === oldV.lc && newV.vd === oldV.vd && ((['Accepted', 'In progress', 'Parts pending'].includes(oldV.st) && ['In progress', 'Parts pending', 'Done'].includes(newV.st)) || oldV.st === newV.st);
     }
     case 'spp': case 'spc': return GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager');
     case 'spm': return !oldV && !!newV && newV.by === u.id && (GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager') || (has(u, 'Mechanic') && newV.ty === 'Out' && +newV.q < 0));
@@ -321,7 +344,13 @@ async function api(req, res, url) {
         if (c === 'emp' && nv && (!nv.id || nv.id !== k || !Array.isArray(nv.roles))) return { denied: 1 };
         if (c === 'emp' && nv && nv.roles.length > 1 && nv.roles.some(r => r === 'Salesman' || r === 'Mechanic') && !(oldV && JSON.stringify([...oldV.roles].sort()) === JSON.stringify([...nv.roles].sort()))) return { denied: 1 }; // field staff hold no other role
         if (c === 'emp' && !nv) return { denied: 1 }; // people are never deleted, only deactivated
-        return { ok: 1, rev: putRec(c, k, nv, u.id) };
+        const rv = putRec(c, k, nv, u.id);
+        // an open quotation follows the customer to the new salesman; closed ones stay with the old one
+        if (c === 'farmers' && nv && oldV && nv.cur && nv.cur !== oldV.cur) {
+          const td = tnow().slice(0, 10);
+          q.byc.all('qt').forEach(r => { const x = JSON.parse(r.v); if (x.fid === k && x.st === 'Given' && x.vu >= td && x.sm !== nv.cur) { x.sm = nv.cur; putRec('qt', r.k, x, u.id); } });
+        }
+        return { ok: 1, rev: rv };
       } catch (e) { return { denied: 1 }; }
     }));
     return send(res, 200, { res: out, rev: REV });
