@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY,data TEXT NOT NULL,uid TEXT
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
 
 /* ---------- collections ---------- */
-const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'jc', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr']);
+const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'jc', 'pbm', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr']);
 const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
 const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'tp']);
 const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
@@ -51,7 +51,7 @@ const tempPw = () => 'Ff' + rid(3) + '@' + (10 + crypto.randomInt(90));
 /* ---------- people and roles ---------- */
 const empRec = id => { const r = q.get.get('emp', id); return r && r.v ? JSON.parse(r.v) : null; };
 const okSt = e => e && ['Active', 'Probation', 'On Leave'].includes(e.st);
-const has = (u, ...r) => r.some(x => u.roles.includes(x) || (x === 'Sales Manager' && u.roles.includes('Telecaller Manager')));
+const has = (u, ...r) => r.some(x => u.roles.includes(x) || (x === 'Sales Manager' && u.roles.includes('Telecaller Manager')) || (x === 'Service Manager' && u.roles.includes('Service Advisor')));
 const OWNER = u => has(u, 'Owner'), HRP = u => has(u, 'Owner', 'General Manager', 'HR Manager'), GMP = u => has(u, 'Owner', 'General Manager');
 const MGP = u => has(u, 'Owner', 'General Manager', 'Sales Manager'), PMP = u => MGP(u) || HRP(u) || has(u, 'Admin');
 const PAYP = u => has(u, 'Head Accountant', 'Accountant', 'Owner'), SALES = u => MGP(u) || has(u, 'Salesman', 'Telecaller');
@@ -82,6 +82,7 @@ function makeViewer(u) {
       case 'audit': return OWNER(u) ? v : null;
       case 'sr': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Cashier', 'Service Manager') || v.by === u.id || v.asg === u.id || (SMonly(u) && T().has(v.by))) ? v : null;
       case 'jc': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Cashier', 'Service Manager') || v.mc === u.id || v.rb === u.id || (SMonly(u) && T().has(v.rb))) ? v : null;
+      case 'pbm': return (OWNER(u) || GMP(u) || has(u, 'Service Manager', 'Mechanic')) ? v : null;
       case 'dqg': return (OWNER(u) || GMP(u) || PAYP(u) || v.sm === u.id || (SMonly(u) && T().has(v.sm))) ? v : null;
       case 'qt': return (OWNER(u) || GMP(u) || v.by === u.id || v.sm === u.id || (SMonly(u) && (T().has(v.by) || T().has(v.sm)))) ? v : null;
       case 'spp': case 'spm': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Mechanic', 'Spare Parts Manager')) ? v : null;
@@ -122,6 +123,7 @@ function canWrite(u, c, k, oldV, newV) {
   const rec = newV != null ? newV : oldV, self = rec && rec.emp === u.id;
   switch (c) {
     case 'emp': return HRP(u);
+    case 'pbm': return !!newV && newV.id === k && typeof newV.l4 === 'string' && newV.l4.length <= 80 && (GMP(u) || u.roles.includes('Service Manager'));
     case 'dq': case 'dqg': case 'pdt': case 'pdc': return GMP(u) || PAYP(u);
     case 'qt': {
       if (!oldV) return !!newV && newV.by === u.id && newV.st === 'Given' && (has(u, 'Salesman', 'Sales Manager') || GMP(u)) && Array.isArray(newV.lines) && newV.lines.length > 0 && newV.lines.length <= 10;
@@ -141,7 +143,7 @@ function canWrite(u, c, k, oldV, newV) {
         if (!Array.isArray(newV.parts) || newV.parts.length > 20) return false;
         if (!oldV) return newV.rb === srr.by && newV.mc === srr.asg && newV.fn === srr.fn && newV.fm === srr.fm && newV.eq === srr.eq && newV.typ === srr.typ && newV.cd === srr.cd && !newV.cv && !newV.bl && !(+newV.la) && !(+newV.wv);
         const keep = (oldV.parts || []);
-        return same(['hr', 'fd', 'wk', 'lh', 'nd', 'parts', 'sg', 'rt', 'fb', 'dn', 'ws', 'cr']) && newV.parts.length >= keep.length && JSON.stringify(newV.parts.slice(0, keep.length)) === JSON.stringify(keep);
+        return same(['hr', 'fd', 'wk', 'lh', 'nd', 'parts', 'sg', 'rt', 'fb', 'dn', 'ws', 'we', 'rvc', 'cr', 'dg']) && newV.parts.length >= keep.length && JSON.stringify(newV.parts.slice(0, keep.length)) === JSON.stringify(keep);
       }
       if (has(u, 'Mechanic') && srr.asg === u.id && srr.st === 'Done' && oldV && !oldV.dn && newV.dn && same(['dn', 'cr']) && (oldV.cr || newV.cr)) return true;
       if ((PAYP(u) || has(u, 'Cashier')) && oldV && oldV.cv) {
