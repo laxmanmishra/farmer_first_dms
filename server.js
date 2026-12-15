@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY,data TEXT NOT NULL,uid TEXT
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
 
 /* ---------- collections ---------- */
-const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'jc', 'pbm', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr', 'spsu', 'sppo', 'spad', 'spcs', 'sprq', 'spwc']);
+const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'jc', 'pbm', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr', 'spsu', 'sppo', 'spad', 'spcs', 'sprq', 'spwc', 'acv', 'acx', 'acvn', 'acin', 'acfu', 'acdc', 'acdo', 'acs', 'invs']);
 const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
 const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'tp']);
 const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
@@ -88,6 +88,7 @@ function makeViewer(u) {
       case 'spp': case 'spm': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Mechanic', 'Spare Parts Manager')) ? v : null;
       case 'spsu': case 'sppo': case 'spad': case 'spcs': case 'spwc': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager')) ? v : null;
       case 'sprq': return (OWNER(u) || GMP(u) || has(u, 'Service Manager', 'Spare Parts Manager') || v.by === u.id) ? v : null;
+      case 'acv': case 'acx': case 'acvn': case 'acin': case 'acfu': case 'acdc': case 'acdo': case 'acs': case 'invs': return (OWNER(u) || GMP(u) || PAYP(u)) ? v : null;
       case 'spc': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager')) ? v : null;
       case 'dq': case 'pdc': return (OWNER(u) || GMP(u) || PAYP(u)) ? v : null;
       case 'mr': return (OWNER(u) || GMP(u) || HRP(u) || v.emp === u.id || ((SMonly(u) || has(u, 'Service Manager')) && T().has(v.emp))) ? v : null;
@@ -167,6 +168,22 @@ function canWrite(u, c, k, oldV, newV) {
       if (sv) return true;
       if (oldV.by === u.id && oldV.st === 'New' && newV.st === 'Cancelled' && newV.asg === oldV.asg) return true;
       return oldV.asg === u.id && newV.asg === oldV.asg && newV.lc === oldV.lc && newV.vd === oldV.vd && ((['Accepted', 'On the way', 'In progress', 'Parts pending'].includes(oldV.st) && ['On the way', 'In progress', 'Parts pending', 'Done'].includes(newV.st)) || oldV.st === newV.st);
+    }
+    case 'acvn': case 'acin': case 'acfu': case 'acdo': case 'invs': return GMP(u) || PAYP(u);
+    case 'acs': case 'acdc': return GMP(u) || has(u, 'Head Accountant');
+    case 'acv': {
+      if (!oldV) return !!newV && newV.by === u.id && newV.st === 'Posted' && (GMP(u) || PAYP(u)) && +newV.amt > 0;
+      if (!newV) return false;
+      const FXV = Object.keys({ ...oldV, ...newV }).every(f => ['st', 'cb', 'cr'].includes(f) || JSON.stringify(oldV[f]) === JSON.stringify(newV[f]));
+      return FXV && oldV.st === 'Posted' && newV.st === 'Cancelled' && (GMP(u) || has(u, 'Head Accountant')) && !oldV.lk;
+    }
+    case 'acx': {
+      if (!oldV) return !!newV && newV.by === u.id && newV.st === 'Pending' && (GMP(u) || PAYP(u));
+      if (!newV) return false;
+      const FXX = Object.keys({ ...oldV, ...newV }).every(f => ['st', 'ab', 'ad', 'rn'].includes(f) || JSON.stringify(oldV[f]) === JSON.stringify(newV[f]));
+      if (!FXX || oldV.st === newV.st) return FXX && (GMP(u) || PAYP(u));
+      const sr = q.get.get('acs', 'main'), lim = sr && sr.v ? (JSON.parse(sr.v).lim ?? 10000) : 10000;
+      return oldV.st === 'Pending' && ['Approved', 'Rejected'].includes(newV.st) && newV.ab === u.id && oldV.by !== u.id && (GMP(u) || has(u, 'Head Accountant')) && (newV.st === 'Rejected' || oldV.amt <= lim || GMP(u));
     }
     case 'spsu': case 'sppo': case 'spcs': return GMP(u) || has(u, 'Spare Parts Manager');
     case 'spwc': return GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager');
@@ -385,7 +402,7 @@ async function api(req, res, url) {
   }
   if (p === '/api/init' && m === 'POST') { if (!OWNER(u) || meta('fresh', '0') !== '1') return send(res, 403, { err: 'Not allowed' }); q.metaS.run('fresh', '0'); audit(u.id, 'Setup', 'System', 'Initial data created'); return send(res, 200, { ok: 1 }); }
   if (p === '/api/photo' && m === 'POST') {
-    const id = String(url.searchParams.get('id') || ''); if (!/^ffp_[A-Za-z0-9_.-]{1,80}$/.test(id) || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(raw) || raw.length > 4e6) return send(res, 400, { err: 'bad photo' });
+    const id = String(url.searchParams.get('id') || ''); if (!/^ffp_[A-Za-z0-9_.-]{1,80}$/.test(id) || !/^data:(image\/(jpeg|png|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/.test(raw) || raw.length > 4e6) return send(res, 400, { err: 'bad photo' });
     db.prepare('INSERT INTO photo(id,data,uid,ts) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING').run(id, raw, u.id, tnow()); return send(res, 200, { ok: 1 });
   }
   if (p === '/api/photo' && m === 'GET') { const r = db.prepare('SELECT data FROM photo WHERE id=?').get(String(url.searchParams.get('id') || '')); return r ? send(res, 200, r.data) : send(res, 404, 'none'); }
