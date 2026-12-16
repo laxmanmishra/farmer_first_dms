@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY,data TEXT NOT NULL,uid TEXT
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
 
 /* ---------- collections ---------- */
-const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'jc', 'pbm', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr', 'spsu', 'sppo', 'spad', 'spcs', 'sprq', 'spwc', 'acv', 'acx', 'acvn', 'acin', 'acfu', 'acdc', 'acdo', 'acs', 'invs']);
+const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'jc', 'pbm', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr', 'spsu', 'sppo', 'spad', 'spcs', 'sprq', 'spwc', 'acv', 'acx', 'acvn', 'acin', 'acfu', 'acpb', 'acpr', 'sdf', 'scm', 'rcc', 'rcf', 'rcl', 'rctg', 'acdc', 'acdo', 'acs', 'invs']);
 const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
 const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'tp']);
 const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
@@ -88,7 +88,24 @@ function makeViewer(u) {
       case 'spp': case 'spm': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Mechanic', 'Spare Parts Manager')) ? v : null;
       case 'spsu': case 'sppo': case 'spad': case 'spcs': case 'spwc': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager')) ? v : null;
       case 'sprq': return (OWNER(u) || GMP(u) || has(u, 'Service Manager', 'Spare Parts Manager') || v.by === u.id) ? v : null;
-      case 'acv': case 'acx': case 'acvn': case 'acin': case 'acfu': case 'acdc': case 'acdo': case 'acs': case 'invs': return (OWNER(u) || GMP(u) || PAYP(u)) ? v : null;
+      case 'acv': case 'acx': case 'acvn': case 'acin': case 'acfu': case 'acpb': case 'acpr': case 'acdc': case 'acdo': case 'acs': case 'invs': return (OWNER(u) || GMP(u) || PAYP(u)) ? v : null;
+      case 'scm': return SALES(u) || HRP(u) || PAYP(u) || has(u, 'Service Manager') ? v : null;
+      case 'sdf': {
+        if (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager')) return v;
+        const r0 = q.get.get('enq', v.id), ev0 = r0 && r0.v ? JSON.parse(r0.v) : null;
+        if (ev0 && has(u, 'Retail Manager', 'Retail Executive', 'Recovery Manager', 'Recovery Executive') && (ev0.fin === 'Yes' || v.fn)) return v;
+        if (ev0 && has(u, 'RTO') && ev0.deliv) return v;
+        return ev0 && (ev0.cur === u.id || (SMonly(u) && T().has(ev0.cur))) ? v : null;
+      }
+      case 'rcc': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Recovery Manager') || (has(u, 'Recovery Executive') && v.ex === u.id)) ? v : null;
+      case 'rcf': case 'rcl': {
+        if (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Recovery Manager')) return v;
+        if (!has(u, 'Recovery Executive')) return null;
+        if (v.by === u.id) return v;
+        const r0 = q.get.get('rcc', v.key), cv = r0 && r0.v ? JSON.parse(r0.v) : null;
+        return cv && cv.ex === u.id ? v : null;
+      }
+      case 'rctg': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Recovery Manager') || (has(u, 'Recovery Executive') && (v.ex === u.id || v.ex === 'ALL'))) ? v : null;
       case 'spc': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager')) ? v : null;
       case 'dq': case 'pdc': return (OWNER(u) || GMP(u) || PAYP(u)) ? v : null;
       case 'mr': return (OWNER(u) || GMP(u) || HRP(u) || v.emp === u.id || ((SMonly(u) || has(u, 'Service Manager')) && T().has(v.emp))) ? v : null;
@@ -170,10 +187,44 @@ function canWrite(u, c, k, oldV, newV) {
       return oldV.asg === u.id && newV.asg === oldV.asg && newV.lc === oldV.lc && newV.vd === oldV.vd && ((['Accepted', 'On the way', 'In progress', 'Parts pending'].includes(oldV.st) && ['On the way', 'In progress', 'Parts pending', 'Done'].includes(newV.st)) || oldV.st === newV.st);
     }
     case 'acvn': case 'acin': case 'acfu': case 'acdo': case 'invs': return GMP(u) || PAYP(u);
+    case 'acpr': return !oldV && !!newV && newV.by === u.id && newV.st === 'Posted' && (GMP(u) || PAYP(u)) && +newV.tot > 0;
+    case 'acpb': {
+      if (!oldV) return !!newV && newV.by === u.id && newV.st === 'Posted' && (GMP(u) || PAYP(u)) && +newV.tot > 0;
+      if (!newV) return false;
+      const FXB = Object.keys({ ...oldV, ...newV }).every(f => ['st', 'cb', 'cr', 'cd'].includes(f) || JSON.stringify(oldV[f]) === JSON.stringify(newV[f]));
+      return FXB && oldV.st === 'Posted' && newV.st === 'Cancelled' && newV.cb === u.id && (GMP(u) || has(u, 'Head Accountant'));
+    }
+    case 'rcc': {
+      const RM = GMP(u) || PAYP(u) || has(u, 'Recovery Manager');
+      if (!oldV) return !!newV && RM;
+      if (!newV) return false;
+      if (RM) return true;
+      if (!has(u, 'Recovery Executive') || oldV.ex !== u.id) return false;
+      const FXR = Object.keys({ ...oldV, ...newV }).every(f => ['st', 'pr', 'nx', 'lf', 'ln'].includes(f) || JSON.stringify(oldV[f]) === JSON.stringify(newV[f]));
+      return FXR && ['Open', 'Promise to pay', 'Dispute'].includes(oldV.st) && ['Open', 'Promise to pay', 'Dispute'].includes(newV.st);
+    }
+    case 'rcf': case 'rcl': {
+      const myCase = () => { const r0 = q.get.get('rcc', rec && rec.key), cv = r0 && r0.v ? JSON.parse(r0.v) : null; return !!cv && cv.ex === u.id && !['Closed', 'Recovered'].includes(cv.st); };
+      if (c === 'rcf') return !oldV && !!newV && newV.by === u.id && (GMP(u) || has(u, 'Recovery Manager') || (has(u, 'Recovery Executive') && myCase()));
+      if (!oldV) return !!newV && newV.by === u.id && newV.st === 'Pending' && +newV.amt > 0 && (GMP(u) || has(u, 'Recovery Manager') || (has(u, 'Recovery Executive') && myCase()));
+      if (!newV) return false;
+      const FXL = Object.keys({ ...oldV, ...newV }).every(f => ['st', 'ab', 'ad', 'rn', 'vo', 'ac'].includes(f) || JSON.stringify(oldV[f]) === JSON.stringify(newV[f]));
+      return FXL && oldV.st === 'Pending' && ['Confirmed', 'Rejected'].includes(newV.st) && newV.ab === u.id && (GMP(u) || has(u, 'Head Accountant', 'Accountant'));
+    }
+    case 'rctg': return GMP(u) || has(u, 'Recovery Manager');
     case 'acs': case 'acdc': return GMP(u) || has(u, 'Head Accountant');
     case 'acv': {
-      if (!oldV) return !!newV && newV.by === u.id && newV.st === 'Posted' && (GMP(u) || PAYP(u)) && +newV.amt > 0;
+      if (!oldV) {
+        if (!newV || newV.by !== u.id || !(GMP(u) || PAYP(u)) || !(+newV.amt > 0)) return false;
+        const custRcpt = newV.ty === 'Receipt' && newV.pt === 'Customer';
+        if (newV.st === 'Pending approval') return custRcpt && typeof newV.mr === 'string' && /^[A-Za-z0-9][A-Za-z0-9\/\-]{0,19}$/.test(newV.mr);
+        return newV.st === 'Posted' && (!custRcpt || GMP(u));
+      }
       if (!newV) return false;
+      if (oldV.st === 'Pending approval') {
+        const FXA = Object.keys({ ...oldV, ...newV }).every(f => ['st', 'ap', 'ad', 'rj'].includes(f) || JSON.stringify(oldV[f]) === JSON.stringify(newV[f]));
+        return FXA && GMP(u) && oldV.by !== u.id && newV.ap === u.id && (newV.st === 'Posted' || (newV.st === 'Rejected' && typeof newV.rj === 'string' && newV.rj.length >= 3));
+      }
       const FXV = Object.keys({ ...oldV, ...newV }).every(f => ['st', 'cb', 'cr'].includes(f) || JSON.stringify(oldV[f]) === JSON.stringify(newV[f]));
       return FXV && oldV.st === 'Posted' && newV.st === 'Cancelled' && (GMP(u) || has(u, 'Head Accountant')) && !oldV.lk;
     }
@@ -185,7 +236,13 @@ function canWrite(u, c, k, oldV, newV) {
       const sr = q.get.get('acs', 'main'), lim = sr && sr.v ? (JSON.parse(sr.v).lim ?? 10000) : 10000;
       return oldV.st === 'Pending' && ['Approved', 'Rejected'].includes(newV.st) && newV.ab === u.id && oldV.by !== u.id && (GMP(u) || has(u, 'Head Accountant')) && (newV.st === 'Rejected' || oldV.amt <= lim || GMP(u));
     }
-    case 'spsu': case 'sppo': case 'spcs': return GMP(u) || has(u, 'Spare Parts Manager');
+    case 'sppo': {
+      if (GMP(u) || has(u, 'Spare Parts Manager')) return true;
+      if (!PAYP(u) || !oldV || !newV) return false; // accounts: only the receipt side of an order (received quantities, receipts, status) changes
+      const strip = o => JSON.stringify({ ...o, st: 0, grn: 0, lines: (o.lines || []).map(l => ({ ...l, rq: 0 })) });
+      return strip(oldV) === strip(newV) && ['Ordered', 'Part received', 'Received'].includes(newV.st);
+    }
+    case 'spsu': case 'spcs': return GMP(u) || has(u, 'Spare Parts Manager');
     case 'spwc': return GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager');
     case 'spad': {
       if (!oldV) return !!newV && newV.st === 'Pending' && newV.by === u.id && (GMP(u) || has(u, 'Spare Parts Manager'));
@@ -233,6 +290,73 @@ function canWrite(u, c, k, oldV, newV) {
     case 'leaves': case 'claims':
       if (HRP(u) || MGP(u) || (c === 'claims' && PAYP(u))) return true;
       return self && (!oldV ? newV.st === 'Pending' : oldV.st === newV.st && oldV.emp === u.id) || (self && !newV && !!oldV && oldV.st === 'Pending');
+    case 'scm': return GMP(u) || MGP(u) || has(u, 'Sales Manager');
+    case 'sdf': {
+      const ACCT = GMP(u) || PAYP(u);
+      const r0 = q.get.get('enq', (newV || oldV || {}).id), en = r0 && r0.v ? JSON.parse(r0.v) : null;
+      if (!en || !newV) return false;
+      const mine = en.cur === u.id || GMP(u) || (SMonly(u) && teamIds(u.id, allEmps()).has(en.cur));
+      const o = oldV || { bk: [], ex: null, pdi: null, rg: null, inv: '' };
+      const J = x => JSON.stringify(x);
+      {
+        const ocl = o.cl || null, ncl = newV.cl || null;
+        if (J(ocl) !== J(ncl)) {
+          if (ncl && !ncl.ab) { if (!has(u, 'Sales Manager') || ncl.by !== u.id || ocl) return false; }
+          else if (ncl && ncl.ab) { if (!GMP(u) || ncl.ab !== u.id || !ocl || ocl.ab || ncl.by !== ocl.by || ncl.by === u.id) return false; }
+          else if (!GMP(u) || !ocl) return false;
+        }
+      }
+      if (!oldV && (newV.bk || []).some(b => b.st !== 'Pending') && !ACCT) return false;
+      if (ACCT) {
+        const keep = (o.bk || []).every((b, i) => newV.bk[i] && newV.bk[i].amt === b.amt && newV.bk[i].by === b.by);
+        return keep && (newV.bk || []).length >= (o.bk || []).length;
+      }
+      const RTL = has(u, 'Retail Manager', 'Retail Executive') && (en.fin === 'Yes' || !!newV.fn || !!o.fn), RTOR = has(u, 'RTO') && !!en.deliv;
+      const RCL = has(u, 'Recovery Manager', 'Recovery Executive') && (en.fin === 'Yes' || !!newV.fn || !!o.fn);
+      if (J(o.mm ?? null) !== J(newV.mm ?? null)) return false;
+      if (!mine && (RTL || RTOR || RCL)) {
+        if (!['bk', 'ex', 'sc', 'inv', 'pdi', 'td', 'fb', 'mm'].every(f => J(o[f] ?? null) === J(newV[f] ?? null))) return false;
+        const same = f => J(o[f] ?? null) === J(newV[f] ?? null);
+        if (!RTOR && !(same('rg') && same('hs') && same('rcd'))) return false;
+        const of2 = o.fn || null, nf2 = newV.fn || null;
+        if (J(of2) !== J(nf2)) {
+          if (!(RTL || RCL) || (of2 && of2.st === 'Disbursed')) return false;
+          if (nf2 && (nf2.st === 'Disbursed' || nf2.disb || nf2.vo || nf2.dd || nf2.db)) return false;
+          const dq1 = nf2 && nf2.dq;
+          if (dq1 && (dq1.st !== 'Pending' || dq1.by !== u.id || !(+dq1.amt > 0)) && J(dq1) !== J(of2 && of2.dq)) return false;
+          if (!RTL && J({ ...(of2 || {}), dq: 0 }) !== J({ ...(nf2 || {}), dq: 0 })) return false;
+        }
+        return true;
+      }
+      if (!mine && !has(u, 'Service Manager')) return false;
+      // non-accounts staff: may add pending advances, and change exchange valuation, checklist, registration; never invoice link, adjustment or confirmed money
+      if (J(o.bk || []) !== J((newV.bk || []).slice(0, (o.bk || []).length))) return false;
+      if (!(newV.bk || []).slice((o.bk || []).length).every(b => b.st === 'Pending' && b.by === u.id && +b.amt > 0)) return false;
+      if ((o.inv || '') !== (newV.inv || '')) return false;
+      const of = o.fn || null, nf = newV.fn || null;
+      if (J(of) !== J(nf)) {
+        if (!mine) return false;
+        if (of && of.st === 'Disbursed') return false;
+        if (nf && (nf.st === 'Disbursed' || nf.disb || nf.vo || nf.dd || nf.db)) return false;
+      }
+      const osc = o.sc || [], nsc = newV.sc || [];
+      if (J(osc) !== J(nsc)) {
+        if (!mine) return false;
+        const added = nsc.filter(x => !osc.some(y => J(y) === J(x)));
+        for (const x of added) {
+          const r1 = q.get.get('scm', x.sid), m = r1 && r1.v ? JSON.parse(r1.v) : null, d = new Date().toISOString().slice(0, 10);
+          if (!m || m.st !== 'Active' || (m.fr && m.fr > d) || (m.to && m.to < d) || +m.amt !== +x.amt || x.by !== u.id) return false;
+        }
+        if (nsc.length < osc.length && (o.inv || '')) return false;
+      }
+      const ox = o.ex || null, nx = newV.ex || null;
+      if (J(ox) !== J(nx)) {
+        if (!mine) return false;
+        if (nx && ox && J({ ...ox, st: 0, ab: 0, ad: 0 }) === J({ ...nx, st: 0, ab: 0, ad: 0 })) { if (!(SMonly(u) || GMP(u)) || nx.st !== 'Accepted' && nx.st !== 'Rejected') return false; }
+        else if (nx && (nx.st !== 'Proposed' || nx.adj || (ox && ox.st === 'Accepted'))) return false;
+      }
+      return true;
+    }
     case 'farmers': case 'enq': case 'fu': case 'appr': case 'vis': case 'plan': case 'refr': case 'ssp': case 'sspc': case 'inc': case 'cvh': case 'vc': case 'rr':
       return SALES(u) || HRP(u) || PAYP(u);
     default: return false;
