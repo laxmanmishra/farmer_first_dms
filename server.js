@@ -242,7 +242,14 @@ function canWrite(u, c, k, oldV, newV) {
       const strip = o => JSON.stringify({ ...o, st: 0, grn: 0, lines: (o.lines || []).map(l => ({ ...l, rq: 0 })) });
       return strip(oldV) === strip(newV) && ['Ordered', 'Part received', 'Received'].includes(newV.st);
     }
-    case 'spsu': case 'spcs': return GMP(u) || has(u, 'Spare Parts Manager');
+    case 'spsu': return GMP(u) || has(u, 'Spare Parts Manager');
+    case 'spcs': {
+      if (GMP(u) || has(u, 'Spare Parts Manager')) return true;
+      // accounts: only confirm the money of a counter sale (rc, vo, ab, ad, wa)
+      if (!PAYP(u) || !oldV || !newV || oldV.rc !== 'Pending' || newV.rc !== 'Confirmed' || newV.ab !== u.id) return false;
+      const keep = o => JSON.stringify({ ...o, rc: 0, vo: 0, ab: 0, ad: 0, wa: 0 });
+      return keep(oldV) === keep(newV);
+    }
     case 'spwc': return GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager');
     case 'spad': {
       if (!oldV) return !!newV && newV.st === 'Pending' && newV.by === u.id && (GMP(u) || has(u, 'Spare Parts Manager'));
