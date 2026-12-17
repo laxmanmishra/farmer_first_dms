@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY,data TEXT NOT NULL,uid TEXT
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
 
 /* ---------- collections ---------- */
-const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'jc', 'pbm', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr', 'spsu', 'sppo', 'spad', 'spcs', 'sprq', 'spwc', 'stx', 'acv', 'acx', 'acvn', 'acin', 'acfu', 'acpb', 'acpr', 'sdf', 'scm', 'rcc', 'rcf', 'rcl', 'rctg', 'acdc', 'acdo', 'acs', 'invs']);
+const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'jc', 'pbm', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr', 'spsu', 'sppo', 'spad', 'spcs', 'sprq', 'spwc', 'stx', 'tcl', 'tcc', 'tct', 'uvc', 'acv', 'acx', 'acvn', 'acin', 'acfu', 'acpb', 'acpr', 'sdf', 'scm', 'rcc', 'rcf', 'rcl', 'rctg', 'acdc', 'acdo', 'acs', 'invs']);
 const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
 const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'tp']);
 const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
@@ -86,6 +86,8 @@ function makeViewer(u) {
       case 'dqg': return (OWNER(u) || GMP(u) || PAYP(u) || v.sm === u.id || (SMonly(u) && T().has(v.sm))) ? v : null;
       case 'qt': return (OWNER(u) || GMP(u) || v.by === u.id || v.sm === u.id || (SMonly(u) && (T().has(v.by) || T().has(v.sm)))) ? v : null;
       case 'stx': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager')) ? v : null;
+      case 'tcl': return (MGP(u) && (!SMonly(u) || T().has(v.by))) || v.by === u.id ? v : null;
+      case 'tcc': case 'tct': return (MGP(u) || has(u, 'Telecaller')) ? v : null;
       case 'spp': case 'spm': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Mechanic', 'Spare Parts Manager')) ? v : null;
       case 'spsu': case 'sppo': case 'spad': case 'spcs': case 'spwc': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager')) ? v : null;
       case 'sprq': return (OWNER(u) || GMP(u) || has(u, 'Service Manager', 'Spare Parts Manager') || v.by === u.id) ? v : null;
@@ -145,7 +147,7 @@ function canWrite(u, c, k, oldV, newV) {
   switch (c) {
     case 'emp': return HRP(u);
     case 'pbm': return !!newV && newV.id === k && typeof newV.l4 === 'string' && newV.l4.length <= 80 && (GMP(u) || u.roles.includes('Service Manager'));
-    case 'dq': case 'dqg': case 'pdt': case 'pdc': return GMP(u) || PAYP(u);
+    case 'dq': case 'dqg': case 'pdt': case 'pdc': case 'uvc': return GMP(u) || PAYP(u);
     case 'qt': {
       if (!oldV) return !!newV && newV.by === u.id && newV.st === 'Given' && (has(u, 'Salesman', 'Sales Manager') || GMP(u)) && Array.isArray(newV.lines) && newV.lines.length > 0 && newV.lines.length <= 10;
       if (!newV) return false;
@@ -263,6 +265,22 @@ function canWrite(u, c, k, oldV, newV) {
       return oldV.st === 'Requested' && ['Issued', 'Rejected'].includes(newV.st) && (GMP(u) || has(u, 'Service Manager', 'Spare Parts Manager')) && oldV.pid === newV.pid && oldV.q === newV.q && oldV.job === newV.job;
     }
     case 'spp': case 'spc': return GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager');
+    case 'tcl': {
+      const OUTS = ['Connected - interested', 'Connected - call back later', 'Connected - not interested', 'Connected - other', 'No answer', 'Busy', 'Switched off / not reachable', 'Wrong number'];
+      if (oldV || !newV || newV.by !== u.id || !(has(u, 'Telecaller') || GMP(u))) return false;
+      if (typeof newV.fid !== 'string' || typeof newV.note !== 'string' || newV.note.length > 500) return false;
+      if (newV.ho) return newV.out === 'Handed over' && !!newV.ho.to && typeof newV.ho.to === 'string' && typeof newV.ho.at === 'string' && !!empRec(newV.ho.to);
+      return OUTS.includes(newV.out);
+    }
+    case 'tcc': {
+      if (!MGP(u) || !newV || typeof newV.nm !== 'string' || newV.nm.length > 60 || !Array.isArray(newV.items) || newV.items.length > 600) return false;
+      if (!oldV) return newV.st === 'Active' && newV.by === u.id && newV.items.every(i => i && typeof i.fid === 'string' && !!empRec(i.to));
+      return JSON.stringify({ ...oldV, st: 0, cd: 0 }) === JSON.stringify({ ...newV, st: 0, cd: 0 }) && oldV.st === 'Active' && newV.st === 'Closed';
+    }
+    case 'tct': {
+      if (!MGP(u) || !newV || newV.id !== k) return false;
+      return ['cd', 'cc', 'em', 'hm'].every(f => Number.isInteger(newV[f]) && newV[f] >= 0 && newV[f] <= 1000) && (k === 'DEFAULT' || !!empRec(k));
+    }
     case 'stx': {
       const okTy = ty => ty === 'Spare parts' ? (GMP(u) || PAYP(u) || has(u, 'Spare Parts Manager')) : ty === 'Vehicles' ? (GMP(u) || PAYP(u)) : false;
       if (!newV) return false;
@@ -333,8 +351,10 @@ function canWrite(u, c, k, oldV, newV) {
       const RTL = has(u, 'Retail Manager', 'Retail Executive') && (en.fin === 'Yes' || !!newV.fn || !!o.fn), RTOR = has(u, 'RTO') && !!en.deliv;
       const RCL = has(u, 'Recovery Manager', 'Recovery Executive') && (en.fin === 'Yes' || !!newV.fn || !!o.fn);
       if (J(o.mm ?? null) !== J(newV.mm ?? null)) return false;
+      if (J(o.al ?? null) !== J(newV.al ?? null)) return false;
+      for (const f of ['mv', 'mvb', 'mvd', 'mvn', 'stk', 'stkErr']) if (J((o.ex || {})[f] ?? null) !== J((newV.ex || {})[f] ?? null)) return false;
       if (!mine && (RTL || RTOR || RCL)) {
-        if (!['bk', 'ex', 'sc', 'inv', 'pdi', 'td', 'fb', 'mm'].every(f => J(o[f] ?? null) === J(newV[f] ?? null))) return false;
+        if (!['bk', 'ex', 'sc', 'inv', 'pdi', 'td', 'fb', 'mm', 'ac', 'rv'].every(f => J(o[f] ?? null) === J(newV[f] ?? null))) return false;
         const same = f => J(o[f] ?? null) === J(newV[f] ?? null);
         if (!RTOR && !(same('rg') && same('hs') && same('rcd'))) return false;
         const of2 = o.fn || null, nf2 = newV.fn || null;
