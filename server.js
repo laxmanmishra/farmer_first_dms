@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY,data TEXT NOT NULL,uid TEXT
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
 
 /* ---------- collections ---------- */
-const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'jc', 'pbm', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr', 'spsu', 'sppo', 'spad', 'spcs', 'sprq', 'spwc', 'stx', 'tcl', 'tcc', 'tct', 'uvc', 'acv', 'acx', 'acvn', 'acin', 'acfu', 'acpb', 'acpr', 'sdf', 'scm', 'rcc', 'rcf', 'rcl', 'rctg', 'acdc', 'acdo', 'acs', 'invs']);
+const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'fnr', 'jc', 'pbm', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr', 'spsu', 'sppo', 'spad', 'spcs', 'sprq', 'spwc', 'stx', 'tcl', 'tcc', 'tct', 'uvc', 'acv', 'acx', 'acvn', 'acin', 'acfu', 'acpb', 'acpr', 'sdf', 'scm', 'rcc', 'rcf', 'rcl', 'rctg', 'acdc', 'acdo', 'acs', 'invs']);
 const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
 const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'tp']);
 const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
@@ -111,6 +111,7 @@ function makeViewer(u) {
       case 'rctg': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Recovery Manager') || (has(u, 'Recovery Executive') && (v.ex === u.id || v.ex === 'ALL'))) ? v : null;
       case 'spc': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager')) ? v : null;
       case 'dq': case 'pdc': return (OWNER(u) || GMP(u) || PAYP(u)) ? v : null;
+      case 'fnr': return (OWNER(u) || GMP(u) || PAYP(u)) ? v : { id: v.id, name: v.name, st: v.st };
       case 'mr': return (OWNER(u) || GMP(u) || HRP(u) || v.emp === u.id || ((SMonly(u) || has(u, 'Service Manager')) && T().has(v.emp))) ? v : null;
       case 'task': return (OWNER(u) || GMP(u) || v.to === u.id || v.by === u.id || (SMonly(u) && T().has(v.to))) ? v : null;
       case 'att': case 'leaves': return (scope(v.emp) || (c === 'att' && has(u, 'Service Manager') && T().has(v.emp))) ? v : null;
@@ -147,7 +148,7 @@ function canWrite(u, c, k, oldV, newV) {
   switch (c) {
     case 'emp': return HRP(u);
     case 'pbm': return !!newV && newV.id === k && typeof newV.l4 === 'string' && newV.l4.length <= 80 && (GMP(u) || u.roles.includes('Service Manager'));
-    case 'dq': case 'dqg': case 'pdt': case 'pdc': case 'uvc': return GMP(u) || PAYP(u);
+    case 'dq': case 'dqg': case 'pdt': case 'pdc': case 'uvc': case 'fnr': return GMP(u) || PAYP(u);
     case 'qt': {
       if (!oldV) return !!newV && newV.by === u.id && newV.st === 'Given' && (has(u, 'Salesman', 'Sales Manager') || GMP(u)) && Array.isArray(newV.lines) && newV.lines.length > 0 && newV.lines.length <= 10;
       if (!newV) return false;
