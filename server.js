@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
 /* ---------- collections ---------- */
 const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'fnr', 'jc', 'pbm', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr', 'spsu', 'sppo', 'spad', 'spcs', 'sprq', 'spwc', 'stx', 'tcl', 'tcc', 'tct', 'uvc', 'acv', 'acx', 'acvn', 'acin', 'acfu', 'acpb', 'acpr', 'sdf', 'scm', 'rcc', 'rcf', 'rcl', 'rctg', 'acdc', 'acdo', 'acs', 'invs']);
 const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
-const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'tp']);
+const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'tp', 'tbm']);
 const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
 
 /* ---------- small helpers ---------- */
@@ -319,7 +319,7 @@ function canWrite(u, c, k, oldV, newV) {
       return false;
     }
     case 'cfg': case 'lt': case 'hol': case 'attClose': return HRP(u);
-    case 'tm': case 'im': case 'plans': case 'irate': case 'src': case 'walk': case 'vp': case 'vo': case 'lr': case 'dept': case 'ct': case 'pt': case 'fut': case 'pm': case 'tp': return PMP(u);
+    case 'tm': case 'im': case 'plans': case 'irate': case 'src': case 'walk': case 'vp': case 'vo': case 'lr': case 'dept': case 'ct': case 'pt': case 'fut': case 'pm': case 'tp': case 'tbm': return PMP(u);
     case 'br': case 'brm': case 'tg': case 'pts': case 'loc': case 'asg': return MGP(u) || (HRP(u) && (c === 'loc' || c === 'asg'));
     case 'bal': return HRP(u) || MGP(u);
     case 'pay': return HRP(u) || PAYP(u);
