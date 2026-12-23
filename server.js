@@ -586,10 +586,18 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     if (url.pathname === '/health') return send(res, 200, { ok: 1 });
+    if (url.pathname === '/sw.js') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' }); return res.end(SW_JS); }
     if (url.pathname === '/' || url.pathname === '/index.html') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(fs.readFileSync(INDEX)); }
     send(res, 404, 'Not found');
   } catch (e) { console.error(e); try { send(res, 500, { err: 'server error' }); } catch (x) {} }
 });
+
+/* ---------- offline copy of the app (service worker). The page holds no user data, so it is safe to keep. ---------- */
+const SW_JS = `const C='ffdms-shell-v1';
+self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.add(new Request('/',{cache:'reload'}))).then(()=>self.skipWaiting()))});
+self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim()))});
+self.addEventListener('fetch',e=>{const r=e.request;if(r.method!=='GET')return;const u=new URL(r.url);if(u.origin!==location.origin||u.pathname.startsWith('/api/'))return;
+if(r.mode==='navigate'||u.pathname==='/'||u.pathname==='/index.html'){e.respondWith(fetch(r).then(res=>{if(res.ok){const cp=res.clone();caches.open(C).then(c=>c.put('/',cp))}return res}).catch(()=>caches.match('/').then(m=>m||new Response('Offline',{status:503}))))}});`;
 
 /* ---------- first start, backups, cleanup ---------- */
 function fixAuditKeys() { // repair: earlier versions stored audit rows under a key different from their own id
