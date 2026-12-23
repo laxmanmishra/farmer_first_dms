@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY,data TEXT NOT NULL,uid TEXT
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);`);
 
 /* ---------- collections ---------- */
-const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'fnr', 'jc', 'pbm', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr', 'spsu', 'sppo', 'spad', 'spcs', 'sprq', 'spwc', 'stx', 'tcl', 'tcc', 'tct', 'uvc', 'acv', 'acx', 'acvn', 'acin', 'acfu', 'acpb', 'acpr', 'sdf', 'scm', 'rcc', 'rcf', 'rcl', 'rctg', 'acdc', 'acdo', 'acs', 'invs']);
+const RECS = new Set(['task', 'mr', 'dq', 'pdt', 'pdc', 'spp', 'spc', 'spm', 'sr', 'qt', 'dqg', 'fnr', 'jc', 'pbm', 'emp', 'farmers', 'enq', 'fu', 'appr', 'att', 'leaves', 'claims', 'inc', 'pay', 'audit', 'vis', 'plan', 'tg', 'lt', 'adv', 'hol', 'ssp', 'sspc', 'refr', 'spsu', 'sppo', 'spad', 'spcs', 'sprq', 'spwc', 'stx', 'tcl', 'tv', 'tcc', 'tct', 'uvc', 'acv', 'acx', 'acvn', 'acin', 'acfu', 'acpb', 'acpr', 'sdf', 'scm', 'rcc', 'rcf', 'rcl', 'rctg', 'acdc', 'acdo', 'acs', 'invs']);
 const OBJS = new Set(['bal', 'cfg', 'irate', 'asg', 'brm', 'pts', 'vc', 'attClose', 'cvh']);
 const BLOBS = new Set(['rr', 'tm', 'im', 'plans', 'loc', 'br', 'vp', 'vo', 'lr', 'src', 'walk', 'pt', 'pm', 'dept', 'fut', 'ct', 'tp', 'tbm']);
 const known = c => RECS.has(c) || OBJS.has(c) || BLOBS.has(c);
@@ -88,6 +88,7 @@ function makeViewer(u) {
       case 'stx': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager')) ? v : null;
       case 'tcl': return (MGP(u) && (!SMonly(u) || T().has(v.by))) || v.by === u.id ? v : null;
       case 'tcc': case 'tct': return (MGP(u) || has(u, 'Telecaller')) ? v : null;
+      case 'tv': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Sales Manager', 'Service Manager') || v.who === u.id) ? v : null;
       case 'spp': case 'spm': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Mechanic', 'Spare Parts Manager')) ? v : null;
       case 'spsu': case 'sppo': case 'spad': case 'spcs': case 'spwc': return (OWNER(u) || GMP(u) || PAYP(u) || has(u, 'Service Manager', 'Spare Parts Manager')) ? v : null;
       case 'sprq': return (OWNER(u) || GMP(u) || has(u, 'Service Manager', 'Spare Parts Manager') || v.by === u.id) ? v : null;
@@ -272,6 +273,38 @@ function canWrite(u, c, k, oldV, newV) {
       if (typeof newV.fid !== 'string' || typeof newV.note !== 'string' || newV.note.length > 500) return false;
       if (newV.ho) return newV.out === 'Handed over' && !!newV.ho.to && typeof newV.ho.to === 'string' && typeof newV.ho.at === 'string' && !!empRec(newV.ho.to);
       return OUTS.includes(newV.out);
+    }
+    case 'tv': {
+      const TVT = ['visit', 'pay', 'deal', 'dlv', 'svf', 'svr', 'ins', 'rto', 'amc', 'emi', 'rec', 'ref'], TVR = ['Verified', 'Issue', 'Retry', 'Wrong number', 'Declined', 'Booked', 'Later', 'Done', 'Unreachable'];
+      const str = (x, n) => typeof x === 'string' && x.length <= n;
+      if (!newV || typeof newV !== 'object' || newV.id !== k || !/^[A-Za-z0-9_.:-]{3,80}$/.test(k)) return false;
+      const MGR = GMP(u) || has(u, 'Sales Manager', 'Service Manager');
+      if (!oldV) {
+        if (!(MGR || PAYP(u))) return false;
+        return TVT.includes(newV.vt) && str(newV.ref, 90) && str(newV.fid, 30) && str(newV.info, 260) && str(newV.who, 20) && str(newV.sm, 20) && str(newV.due, 10) && str(newV.d, 10)
+          && (!newV.who || !!empRec(newV.who)) && newV.st === 'Pending' && !newV.res && (newV.att || []).length === 0 && (newV.amt === undefined || (typeof newV.amt === 'number' && newV.amt >= 0 && newV.amt < 1e10));
+      }
+      const FIX = ['id', 'vt', 'ref', 'fid', 'd', 'due', 'info', 'sm', 'amt'];
+      if (FIX.some(f => JSON.stringify(oldV[f]) !== JSON.stringify(newV[f]))) return false;
+      const OTHER = ['who', 'st', 'res', 'rt', 'fa', 'note', 'att', 'nx', 'by', 'at', 'iss', 'pd'];
+      const rest = o => { const c = { ...o }; OTHER.forEach(f => delete c[f]); return JSON.stringify(Object.keys(c).sort().map(f => [f, c[f]])); };
+      if (rest(oldV) !== rest(newV)) return false;
+      const issOK = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
+      if (oldV.st === 'Pending' && (oldV.who === u.id && has(u, 'Telecaller') || GMP(u))) {
+        if (newV.who !== oldV.who || !['Pending', 'Done'].includes(newV.st) || !Array.isArray(newV.att) || newV.att.length > 12 || newV.att.length < (oldV.att || []).length) return false;
+        if (newV.res && !TVR.includes(newV.res)) return false;
+        if (newV.rt !== undefined && !(Number.isInteger(newV.rt) && newV.rt >= 0 && newV.rt <= 5)) return false;
+        if (newV.fa !== undefined && !(typeof newV.fa === 'number' && newV.fa >= 0 && newV.fa < 1e10)) return false;
+        if (!str(newV.note || '', 320) || !str(newV.nx || '', 20) || !str(newV.pd || '', 10)) return false;
+        if (newV.iss && !(newV.iss.st === 'Open' && Object.keys(newV.iss).length === 1)) return false;
+        return newV.att.every(a => a && str(a.d, 10) && str(a.t, 5) && str(a.out, 20) && str(a.note || '', 320));
+      }
+      if (MGR) {
+        const sameBut = f => { const x = { ...oldV }, y = { ...newV }; delete x[f]; delete y[f]; const n = o => JSON.stringify(Object.keys(o).sort().map(q => [q, o[q]])); return n(x) === n(y); };
+        if (oldV.st === 'Pending' && newV.who !== oldV.who && sameBut('who')) return str(newV.who, 20) && !!empRec(newV.who) && has(empRec(newV.who), 'Telecaller');
+        if (oldV.iss && oldV.iss.st === 'Open' && sameBut('iss')) return !!newV.iss && newV.iss.st === 'Resolved' && newV.iss.rb === u.id && str(newV.iss.rn, 320) && str(newV.iss.rd, 10);
+      }
+      return false;
     }
     case 'tcc': {
       if (!MGP(u) || !newV || typeof newV.nm !== 'string' || newV.nm.length > 60 || !Array.isArray(newV.items) || newV.items.length > 600) return false;
