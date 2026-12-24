@@ -155,7 +155,7 @@ function canWrite(u, c, k, oldV, newV) {
       if (!newV) return false;
       const FX = ['id', 'fid', 'fn', 'fm', 'fv', 'lines', 'vu', 'nt', 'by', 'sm', 'cd'];
       if (!FX.every(f => JSON.stringify(oldV[f]) === JSON.stringify(newV[f]))) return false;
-      return oldV.st === 'Given' && ['Accepted', 'Declined'].includes(newV.st) && (oldV.by === u.id || oldV.sm === u.id || GMP(u) || (SMonly(u) && (teamIds(u.id, allEmps()).has(oldV.by) || teamIds(u.id, allEmps()).has(oldV.sm))));
+      return oldV.st === 'Given' && ['Accepted', 'Declined', 'Revised'].includes(newV.st) && (newV.st !== 'Revised' || (typeof newV.rb === 'string' && newV.rb.length < 20)) && (oldV.by === u.id || oldV.sm === u.id || GMP(u) || (SMonly(u) && (teamIds(u.id, allEmps()).has(oldV.by) || teamIds(u.id, allEmps()).has(oldV.sm))));
     }
     case 'jc': {
       if (!newV || newV.id !== k) return false;
